@@ -1,6 +1,6 @@
 [package]
 name = "ears-core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "dictation core of the ears app: microphone, voice activity, live preview, transcription and clean-up against ears-stt, ears-llm or OpenAI-compatible servers, with no UI toolkit"
 license = "MIT"
