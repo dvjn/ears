@@ -370,11 +370,11 @@ fn waveform(e: &Ears, busy: bool, p: &Palette) -> Div {
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(-(1. - e.overlay_scroll) * BAR_PITCH))
+            .right(px(-(1. - e.overlay_scroll()) * BAR_PITCH))
             .flex()
             .items_center()
             .gap(px(BAR_PITCH - 3.))
-            .children(e.overlay_levels.iter().map(|v| {
+            .children(e.overlay_bars().map(|v| {
                 div()
                     .w(px(3.))
                     .h(px((3. + v * 29.).round()))

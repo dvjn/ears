@@ -42,6 +42,7 @@ const MAX_SEGMENT_MS: f32 = 6000.0;
 // after opening is reopened, up to MIC_RETRIES times, before giving up.
 const MIC_WAIT: Duration = Duration::from_secs(2);
 const MIC_RETRIES: u32 = 3;
+const BUFFER_MS: u32 = 20;
 
 #[derive(Clone)]
 pub struct ApiConfig {
@@ -200,8 +201,16 @@ impl Drop for Session {
 pub fn start(config: ApiConfig, events: Arc<dyn EventSink>) -> Result<Session> {
     let device = crate::mics::open(config.input_device.as_deref())?;
     let dev_config = device.default_input_config()?;
-    let stream_config = dev_config.config();
+    let mut stream_config = dev_config.config();
     let sample_rate = stream_config.sample_rate;
+    // Ask for audio every ~20 ms. The default can be hundreds of
+    // milliseconds, which reaches the level meter and live preview in bursts.
+    let frames = sample_rate * BUFFER_MS / 1000;
+    if let cpal::SupportedBufferSize::Range { min, max } = dev_config.buffer_size() {
+        if (*min..=*max).contains(&frames) {
+            stream_config.buffer_size = cpal::BufferSize::Fixed(frames);
+        }
+    }
     let channels = stream_config.channels as usize;
     // Record f32 when the device offers it at this layout (a pulse source
     // always does), else in the device's own format.
@@ -289,7 +298,10 @@ pub fn start(config: ApiConfig, events: Arc<dyn EventSink>) -> Result<Session> {
         mic_failed_capture.store(true, Ordering::Release);
     });
 
-    eprintln!("[live] capture started: device_rate={sample_rate} channels={channels}");
+    eprintln!(
+        "[live] capture started: device_rate={sample_rate} channels={channels} buffer={:?}",
+        stream_config.buffer_size
+    );
 
     let committed = Arc::new(Mutex::new(String::new()));
     let speech_audio = Arc::new(Mutex::new(Vec::<f32>::new()));

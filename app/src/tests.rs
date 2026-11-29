@@ -52,34 +52,30 @@ fn the_timer_waits_for_the_microphone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn overlay_bars_scroll_in_at_a_steady_pace(cx: &mut TestAppContext) {
+fn overlay_bars_move_with_the_audio(cx: &mut TestAppContext) {
     let (state, _rx) = setup(cx);
-    let tail = |cx: &mut TestAppContext| -> Vec<f32> {
+    let tail = |cx: &mut TestAppContext| -> (Vec<f32>, f32) {
         state.read_with(cx, |e, _| {
-            e.overlay_levels.iter().rev().take(3).copied().collect()
+            let bars: Vec<f32> = e.overlay_bars().collect();
+            (bars[bars.len() - 2..].to_vec(), e.overlay_scroll())
         })
     };
-    let tick = |cx: &mut TestAppContext| state.update(cx, |e, _| e.tick(0.0, 0.12));
     apply(&state, cx, Event::LiveReset);
     // Nothing before the microphone is heard.
     for _ in 0..4 {
         apply(&state, cx, Event::MicLevel(0.1));
     }
-    tick(cx);
-    assert_eq!(tail(cx), vec![0.0; 3]);
+    assert_eq!(tail(cx), (vec![0.0, 0.0], 0.0));
 
     apply(&state, cx, Event::Listening);
-    // A burst of 240 ms of audio makes two bars, which scroll in one per step.
-    for rms in [0.1, 0.01, 0.01, 0.01, 0.2, 0.01, 0.01, 0.01] {
-        apply(&state, cx, Event::MicLevel(rms));
-    }
-    tick(cx);
-    assert_eq!(tail(cx), vec![to_level(0.1), 0.0, 0.0]);
-    tick(cx);
-    assert_eq!(tail(cx), vec![to_level(0.2), to_level(0.1), 0.0]);
-    // With no audio waiting, the waveform keeps moving with silence.
-    tick(cx);
-    assert_eq!(tail(cx), vec![0.0, to_level(0.2), to_level(0.1)]);
+    // Two levels half-fill the newest bar and scroll it halfway in.
+    apply(&state, cx, Event::MicLevel(0.2));
+    apply(&state, cx, Event::MicLevel(0.01));
+    assert_eq!(tail(cx), (vec![0.0, to_level(0.2)], 0.5));
+    // Four complete it: it becomes the newest whole bar, and the next starts.
+    apply(&state, cx, Event::MicLevel(0.01));
+    apply(&state, cx, Event::MicLevel(0.01));
+    assert_eq!(tail(cx), (vec![to_level(0.2), 0.0], 0.0));
 }
 
 #[gpui_kit::test]
