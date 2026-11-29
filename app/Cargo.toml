@@ -1,6 +1,6 @@
 [package]
 name = "ears"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 description = "voice dictation app: press a shortcut, speak, and ears types or copies what you said"
 license = "MIT"
