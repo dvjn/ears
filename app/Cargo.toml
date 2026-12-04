@@ -19,7 +19,7 @@ async-channel = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 arboard = { version = "3.6", features = ["wayland-data-control"] }
 notify-rust = "4"
-png = "0.17"
+png = "0.18"
 serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
