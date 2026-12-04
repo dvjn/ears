@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 ears-core = { path = "../core" }
 
-gpui-kit = "=0.11.0"
+gpui-kit = "=0.12.0"
 async-channel = "2"
 # The core's async work runs on tokio; the app owns the runtime.
 tokio = { version = "1", features = ["rt-multi-thread"] }
@@ -34,7 +34,7 @@ interprocess = "2"
 
 # Headless checks (`cargo test`): GPUI's test platform, no display.
 [dev-dependencies]
-gpui-kit = { version = "=0.11.0", features = ["test-support"] }
+gpui-kit = { version = "=0.12.0", features = ["test-support"] }
 
 # Installers: `cargo packager -p ears --release` after a release build
 # (see .github/workflows/release.yml). It makes the deb, AppImage, dmg, msi
