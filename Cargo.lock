@@ -2004,7 +2004,7 @@ dependencies = [
  "interprocess",
  "ksni",
  "notify-rust",
- "png 0.17.16",
+ "png 0.18.1",
  "serde_json",
  "tokio",
  "tray-icon",
