@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
-dirs = "6"
+dirs = "7"
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 enigo = "0.6"
 futures-util = "0.3"
