@@ -31,7 +31,7 @@ enigo = { version = "0.6", features = ["wayland", "x11rb"] }
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "screenshot"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-xcap = "0.9.6"
+xcap = "0.10.0"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
