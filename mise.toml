@@ -1,6 +1,6 @@
 [tools]
 rust = "1.100.1"
-cmake = "4.5.1"
+cmake = "4.5.2"
 
 [tasks.build]
 description = "Build the app for release: optional TARGET triple"
