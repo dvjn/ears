@@ -433,6 +433,29 @@ async fn run_vad_loop(
     let mut acc: Vec<f32> = Vec::new();
     let mut listening = false;
 
+    // The preview requests run beside this loop: waiting for a slow server here
+    // would look like silence and stop the recording mid-sentence. They end
+    // with this task, as it owns the set.
+    let speaking = Arc::new(AtomicBool::new(false));
+    let (utterances, queue) = unbounded_channel::<Vec<f32>>();
+    let mut previews = tokio::task::JoinSet::new();
+    previews.spawn(preview_utterances(
+        events.clone(),
+        config,
+        sample_rate,
+        queue,
+        committed,
+        speaking.clone(),
+    ));
+    // Keep an utterance for the final pass and, unless the streaming preview
+    // is running, transcribe it for preview.
+    let finish = |utt: Vec<f32>| {
+        speech_audio.lock().unwrap().extend_from_slice(&utt);
+        if !streaming.load(Ordering::Acquire) {
+            let _ = utterances.send(utt);
+        }
+    };
+
     while let Some(chunk) = rx.recv().await {
         // A microphone can deliver only zeros while it wakes up (a Bluetooth
         // headset switching profiles, say): only real audio counts.
@@ -459,6 +482,7 @@ async fn run_vad_loop(
                 *last_activity.lock().unwrap() = Instant::now();
                 if !in_speech && voiced_ms >= SPEECH_ONSET_MS {
                     in_speech = true;
+                    speaking.store(true, Ordering::Release);
                     had_speech.store(true, Ordering::Release);
                     // Show an activity cue while the current utterance is spoken.
                     events.emit(Event::LivePartial("…".into()));
@@ -476,17 +500,8 @@ async fn run_vad_loop(
                     }
                 } else if silence_ms >= UTTERANCE_GAP_MS {
                     in_speech = false;
-                    let utt = std::mem::take(&mut seg);
-                    finalize_segment(
-                        &*events,
-                        &config,
-                        sample_rate,
-                        utt,
-                        &committed,
-                        &speech_audio,
-                        &streaming,
-                    )
-                    .await;
+                    speaking.store(false, Ordering::Release);
+                    finish(std::mem::take(&mut seg));
                 }
             }
 
@@ -495,79 +510,186 @@ async fn run_vad_loop(
             if in_speech {
                 let seg_ms = seg.len() as f32 / sample_rate as f32 * 1000.0;
                 if seg_ms >= MAX_SEGMENT_MS {
-                    let utt = std::mem::take(&mut seg);
-                    finalize_segment(
-                        &*events,
-                        &config,
-                        sample_rate,
-                        utt,
-                        &committed,
-                        &speech_audio,
-                        &streaming,
-                    )
-                    .await;
-                    // Still speaking: keep the activity cue visible.
-                    events.emit(Event::LivePartial("…".into()));
+                    finish(std::mem::take(&mut seg));
                 }
             }
         }
     }
 
-    // Channel closed (stopping): flush a trailing in-progress utterance.
+    // Channel closed (stopping): flush a trailing in-progress utterance, and
+    // wait for the previews, the fallback when the final pass fails.
+    speaking.store(false, Ordering::Release);
     if in_speech && seg.iter().any(|s| *s != 0.0) {
-        finalize_segment(
-            &*events,
-            &config,
-            sample_rate,
-            seg,
-            &committed,
-            &speech_audio,
-            &streaming,
-        )
-        .await;
+        finish(seg);
+    }
+    drop(utterances);
+    previews.join_next().await;
+}
+
+/// The batch live preview: transcribe each utterance in turn and append it to
+/// the committed text.
+async fn preview_utterances(
+    events: Arc<dyn EventSink>,
+    config: ApiConfig,
+    sample_rate: u32,
+    mut queue: UnboundedReceiver<Vec<f32>>,
+    committed: Arc<Mutex<String>>,
+    speaking: Arc<AtomicBool>,
+) {
+    while let Some(utt) = queue.recv().await {
+        let samples =
+            match tokio::task::spawn_blocking(move || resample_to_16k(utt, sample_rate)).await {
+                Ok(Ok(s)) => s,
+                _ => continue,
+            };
+        match transcribe(samples, &config, None).await {
+            Ok(text) => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    let full = {
+                        let mut c = committed.lock().unwrap();
+                        if !c.is_empty() {
+                            c.push(' ');
+                        }
+                        c.push_str(text);
+                        c.clone()
+                    };
+                    events.emit(Event::LiveCommit(full));
+                }
+                // While the next utterance is spoken, its activity cue stays.
+                if !speaking.load(Ordering::Acquire) {
+                    events.emit(Event::LivePartial(String::new()));
+                }
+            }
+            Err(e) => {
+                events.emit(Event::LiveError(e.to_string()));
+                // Stopped, and the server isn't answering: go on to the final
+                // pass instead of timing out once per utterance left. After an
+                // error it did answer with, the rest may still work.
+                let dead = e
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(|e| e.is_timeout() || e.is_connect());
+                if dead && queue.is_closed() {
+                    return;
+                }
+            }
+        }
     }
 }
 
-/// Append an utterance to the accumulated speech and, unless the streaming
-/// preview is running, transcribe it for preview.
-async fn finalize_segment(
-    events: &dyn EventSink,
-    config: &ApiConfig,
-    sample_rate: u32,
-    utt: Vec<f32>,
-    committed: &Arc<Mutex<String>>,
-    speech_audio: &Arc<Mutex<Vec<f32>>>,
-    streaming: &AtomicBool,
-) {
-    speech_audio.lock().unwrap().extend_from_slice(&utt);
-    if streaming.load(Ordering::Acquire) {
-        return;
+#[cfg(test)]
+impl Session {
+    pub(crate) fn fake_config(base_url: String) -> ApiConfig {
+        ApiConfig {
+            api_key: String::new(),
+            base_url,
+            model: String::new(),
+            language: None,
+            stream: false,
+            input_device: None,
+            device: None,
+        }
     }
 
-    let samples = match tokio::task::spawn_blocking(move || resample_to_16k(utt, sample_rate)).await
-    {
-        Ok(Ok(s)) => s,
-        _ => return,
-    };
+    /// A session with no microphone: the tests send audio to its `sink`.
+    pub(crate) fn fake(config: ApiConfig, events: Arc<dyn EventSink>) -> Session {
+        let (tx, rx) = unbounded_channel();
+        let mut session = Session {
+            id: u64::MAX,
+            stop: Arc::default(),
+            committed: Arc::default(),
+            speech_audio: Arc::default(),
+            sample_rate: TARGET_RATE,
+            config: config.clone(),
+            last_activity: Arc::new(Mutex::new(Instant::now())),
+            had_speech: Arc::default(),
+            mic_failed: Arc::default(),
+            sink: Arc::new(Mutex::new(Some(tx))),
+            capture_thread: None,
+            proc_task: None,
+            stream_task: None,
+        };
+        session.proc_task = Some(tokio::spawn(run_vad_loop(
+            events,
+            config,
+            rx,
+            TARGET_RATE,
+            Preview {
+                committed: session.committed.clone(),
+                stream_tx: None,
+                streaming: Arc::default(),
+            },
+            session.speech_audio.clone(),
+            session.last_activity.clone(),
+            session.had_speech.clone(),
+        )));
+        session
+    }
+}
 
-    match transcribe(samples, config, None).await {
-        Ok(text) if !text.trim().is_empty() => {
-            let full = {
-                let mut c = committed.lock().unwrap();
-                if !c.is_empty() {
-                    c.push(' ');
-                }
-                c.push_str(text.trim());
-                c.clone()
-            };
-            events.emit(Event::LiveCommit(full));
-            events.emit(Event::LivePartial(String::new()));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::test_server::{answering_each, mute};
+
+    struct Ignore;
+    impl EventSink for Ignore {
+        fn emit(&self, _event: Event) {}
+    }
+
+    /// `ms` of sound at this level.
+    fn hear(session: &Session, level: f32, ms: usize) {
+        let samples = vec![level; TARGET_RATE as usize * ms / 1000];
+        let sink = session.sink.lock().unwrap();
+        sink.as_ref().unwrap().send(samples).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_slow_server_does_not_look_like_silence() {
+        let session = Session::fake(Session::fake_config(mute()), Arc::new(Ignore));
+        // One utterance, whose preview request gets no answer.
+        hear(&session, 0.3, 600);
+        hear(&session, 0.001, 800);
+        // Still talking for a while after it.
+        for _ in 0..30 {
+            hear(&session, 0.3, 60);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert!(!session.silent_for(Duration::from_secs(1)));
         }
-        Ok(_) => {
-            events.emit(Event::LivePartial(String::new()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_server_does_not_hold_up_the_end() {
+        let session = Session::fake(Session::fake_config(mute()), Arc::new(Ignore));
+        for _ in 0..5 {
+            hear(&session, 0.3, 600);
+            hear(&session, 0.001, 800);
         }
-        Err(e) => {
-            events.emit(Event::LiveError(e.to_string()));
+        let stopped = tokio::time::Instant::now();
+        let result = session.shutdown().await;
+        assert!(matches!(result, FinalTranscript::Error(_)));
+        // One request may have to time out (30 s), then the final pass (15 s).
+        let took = stopped.elapsed();
+        assert!(took < Duration::from_secs(50), "took {took:?}");
+    }
+
+    #[tokio::test]
+    async fn one_error_does_not_lose_the_rest() {
+        let url = answering_each([
+            (503, "{}"),
+            (200, r#"{"text":"two"}"#),
+            (200, r#"{"text":"three"}"#),
+            (503, "{}"), // the final pass
+        ]);
+        let session = Session::fake(Session::fake_config(url), Arc::new(Ignore));
+        for _ in 0..3 {
+            hear(&session, 0.3, 600);
+            hear(&session, 0.001, 800);
         }
+        // Stopped before any of them is answered.
+        let FinalTranscript::Text(text) = session.shutdown().await else {
+            panic!("no text");
+        };
+        assert_eq!(text, "two three");
     }
 }

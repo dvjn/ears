@@ -18,6 +18,10 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 use crate::session::ApiConfig;
 use crate::{Event, EventSink};
 
+/// A send the server doesn't take for this long: it is gone, even if the
+/// connection never says so.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Converts mono audio from the device rate to 16 kHz as it arrives. Linear
 /// interpolation is plenty for a preview; the final pass resamples properly.
 pub struct LinearResampler {
@@ -54,7 +58,7 @@ impl LinearResampler {
 /// Stream 16 kHz audio from `audio` to ears-stt until the channel closes, then
 /// wait briefly for the server's final words. Sets `connected` once the
 /// websocket is up so the caller can skip its per-utterance batch preview;
-/// on any failure it stays false and the batch preview carries on.
+/// while it isn't up, or once sending fails, the batch preview carries on.
 pub async fn run(
     events: Arc<dyn EventSink>,
     config: ApiConfig,
@@ -101,9 +105,11 @@ pub async fn run(
     eprintln!("[stream] connected");
     let (mut tx, mut rx) = ws.split();
 
-    let reader = {
+    // In a set, so it ends with this task.
+    let mut reader = tokio::task::JoinSet::new();
+    {
         let events = events.clone();
-        tokio::spawn(async move {
+        reader.spawn(async move {
             while let Some(Ok(msg)) = rx.next().await {
                 let Message::Text(text) = msg else { continue };
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -132,25 +138,33 @@ pub async fn run(
                     _ => {}
                 }
             }
-        })
-    };
+        });
+    }
 
+    let mut taken = true;
     while let Some(chunk) = audio.recv().await {
         let bytes: Vec<u8> = chunk
             .iter()
             .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
             .collect();
-        if tx.send(Message::Binary(bytes.into())).await.is_err() {
+        let send = tx.send(Message::Binary(bytes.into()));
+        taken = matches!(tokio::time::timeout(SEND_TIMEOUT, send).await, Ok(Ok(())));
+        if !taken {
+            // The rest gets its preview from a request per utterance.
+            connected.store(false, Ordering::Release);
             break;
         }
     }
-    let _ = tx
-        .send(Message::Text(r#"{"type":"close"}"#.to_string().into()))
-        .await;
+    if taken {
+        let close = tx.send(Message::Text(r#"{"type":"close"}"#.to_string().into()));
+        let _ = tokio::time::timeout(SEND_TIMEOUT, close).await;
+    }
     // The preview is only cosmetic once recording stops; don't hold up the
     // final pass for long.
-    let _ = tokio::time::timeout(Duration::from_secs(2), reader).await;
-    let _ = tx.close().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), reader.join_next()).await;
+    if taken {
+        let _ = tokio::time::timeout(Duration::from_secs(2), tx.close()).await;
+    }
 }
 
 #[cfg(test)]
@@ -177,5 +191,48 @@ mod tests {
         let a = r.process(&[1.0, 2.0, 3.0]);
         let b = r.process(&[4.0]);
         assert_eq!([a, b].concat(), vec![1.0, 2.0, 3.0]);
+    }
+
+    struct Ignore;
+    impl EventSink for Ignore {
+        fn emit(&self, _event: Event) {}
+    }
+
+    /// As when the network goes away mid-dictation: the connection stays open
+    /// and nothing sent gets through.
+    #[tokio::test]
+    async fn a_server_that_stops_reading_does_not_hold_up_the_end() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (accepted, was_accepted) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (conn, _) = listener.accept().await.unwrap();
+            let _ws = tokio_tungstenite::accept_async(conn).await.unwrap();
+            accepted.send(()).unwrap();
+            std::future::pending::<()>().await
+        });
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        // 8 MB, more than the socket buffers hold.
+        for _ in 0..64 {
+            tx.send(vec![0.1; 64 * 1024]).unwrap();
+        }
+        drop(tx); // the recording stopped
+        let connected = Arc::new(AtomicBool::new(false));
+        let run = run(
+            Arc::new(Ignore),
+            crate::session::Session::fake_config(url),
+            rx,
+            connected.clone(),
+            Arc::default(),
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(20), run).await;
+        assert!(ended.is_ok(), "still sending to a dead server");
+        was_accepted.await.unwrap();
+        // The rest of the recording gets its preview from requests again.
+        assert!(!connected.load(Ordering::Acquire));
     }
 }

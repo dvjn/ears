@@ -79,12 +79,18 @@ impl Device {
         if let Some(models) = self.loaded() {
             return Ok(models);
         }
-        let missing = "the speech model isn't downloaded yet.".to_string();
-        let Ok(_busy) = self.busy.try_lock() else {
-            return Err("the speech model isn't ready yet. Try again in a moment.".to_string());
-        };
         if ![&ASR, &VAD].iter().all(|f| dir.join(f.name).exists()) {
-            return Err(missing);
+            return Err(if self.busy.try_lock().is_err() {
+                "the speech model isn't ready yet. Try again in a moment.".to_string()
+            } else {
+                "the speech model isn't downloaded yet.".to_string()
+            });
+        }
+        // Nothing left to download: at most, another caller is loading them,
+        // as the app does when it starts.
+        let _busy = self.busy.lock().await;
+        if let Some(models) = self.loaded() {
+            return Ok(models);
         }
         self.read(dir).await
     }
@@ -387,5 +393,31 @@ mod tests {
         assert!(Device::default().load(Some(&dir)).await.is_err());
         assert!(!models.join(ASR.name).exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dictation_waits_while_the_models_load() {
+        let dir = std::env::temp_dir().join(format!("ears-loading-{}", std::process::id()));
+        let models = models_dir(Some(&dir)).unwrap();
+        std::fs::create_dir_all(&models).unwrap();
+        for file in [&ASR, &VAD] {
+            std::fs::write(models.join(file.name), b"junk").unwrap();
+        }
+        // The app is loading them, as it does when it starts.
+        let device = Device::default();
+        let busy = device.busy.lock().await;
+        let (result, ()) = futures_util::future::join(device.load(Some(&dir)), async {
+            tokio::task::yield_now().await;
+            drop(busy);
+        })
+        .await;
+        let err = result.err().unwrap();
+        assert!(err.contains("Couldn't load"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A download can take minutes: that isn't waited for.
+        let _busy = device.busy.lock().await;
+        let err = device.load(Some(&dir)).await.err().unwrap();
+        assert!(err.contains("isn't ready yet"), "{err}");
     }
 }

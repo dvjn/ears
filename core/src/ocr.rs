@@ -19,17 +19,19 @@ const DETECTION_URL: &str = "https://ocrs-models.s3-accelerate.amazonaws.com/tex
 const RECOGNITION_URL: &str =
     "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten";
 
+/// Screen context is optional: how long a dictation is held up for its models,
+/// and then for the capture.
+const MAX_WAIT: Duration = Duration::from_secs(8);
+
 /// Capture the primary screen and return the text found on it. Best-effort: the
 /// caller logs and ignores any error (dictation still works without context).
 pub async fn screen_text(data_dir: &Path, method: CaptureMethod) -> Result<String> {
     let models_dir = data_dir.join("ocrs-models");
+    let [detection, recognition] =
+        ensure_models(models_dir, [DETECTION_URL, RECOGNITION_URL]).await?;
 
-    let detection = ensure_model(&models_dir, "text-detection.rten", DETECTION_URL).await?;
-    let recognition = ensure_model(&models_dir, "text-recognition.rten", RECOGNITION_URL).await?;
-
-    // The screenshot portal may wait on a permission dialog or never answer;
-    // screen context is optional, so don't hold up the dictation for it.
-    let rgb = tokio::time::timeout(Duration::from_secs(8), capture_screen(method))
+    // The screenshot portal may wait on a permission dialog or never answer.
+    let rgb = tokio::time::timeout(MAX_WAIT, capture_screen(method))
         .await
         .map_err(|_| anyhow!("screen capture timed out"))??;
 
@@ -142,6 +144,24 @@ async fn capture_screen(_method: CaptureMethod) -> Result<image::RgbImage> {
     .map_err(|e| anyhow!("capture task join: {e}"))?
 }
 
+/// The paths of both models. A download that takes long goes on without this
+/// dictation, for a later one.
+async fn ensure_models(dir: PathBuf, urls: [&'static str; 2]) -> Result<[PathBuf; 2]> {
+    /// Held while downloading, so two dictations never write the same file.
+    static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let models = tokio::spawn(async move {
+        let _busy = BUSY.lock().await;
+        Ok([
+            ensure_model(&dir, "text-detection.rten", urls[0]).await?,
+            ensure_model(&dir, "text-recognition.rten", urls[1]).await?,
+        ])
+    });
+    tokio::time::timeout(MAX_WAIT, models)
+        .await
+        .map_err(|_| anyhow!("still downloading the models"))?
+        .map_err(|e| anyhow!("model download task: {e}"))?
+}
+
 /// Return the path to a cached model, downloading it on first use. Writes via a
 /// temp file then renames, so an interrupted download never leaves a corrupt
 /// model cached.
@@ -177,4 +197,20 @@ fn download_client() -> &'static reqwest::Client {
             .build()
             .expect("failed to build download client")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_download_does_not_hold_up_the_dictation() {
+        let dir = std::env::temp_dir().join(format!("ears-ocr-{}", std::process::id()));
+        let url: &str = crate::http::test_server::mute().leak();
+        let started = tokio::time::Instant::now();
+        assert!(ensure_models(dir.clone(), [url, url]).await.is_err());
+        let took = started.elapsed();
+        assert!(took <= Duration::from_secs(10), "took {took:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -262,6 +262,11 @@ impl Engine {
         if let Some(session) = running {
             drop(session);
             self.start_live().await.map_err(|e| e.to_string())?;
+            // It may not have started: this server or device can't transcribe.
+            if matches!(*self.recording.lock().unwrap(), RecordingState::Idle) {
+                self.shell.hide_overlay();
+                self.shell.set_tray_recording(false);
+            }
         }
         Ok(())
     }
@@ -939,5 +944,25 @@ mod tests {
             notification("hi", true),
             ("ears - copied", "hi".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_restart_on_another_microphone_ends_the_recording() {
+        let (engine, fake) = engine(Fake::default());
+        let config = Session::fake_config("http://localhost:9/v1".into());
+        *engine.recording.lock().unwrap() = RecordingState::LiveRecording {
+            session: Box::new(Session::fake(config, fake.clone())),
+        };
+        // This device was chosen meanwhile, and its model isn't here.
+        let mut s = engine.settings();
+        s.stt_selected = crate::DEVICE_ID.into();
+        engine.save_settings(s).unwrap();
+        fake.take();
+        engine.switch_mic(None).await.unwrap();
+        let log = fake.take();
+        assert_eq!(engine.status().state, "idle");
+        for call in ["hide_overlay", "tray_recording(false)"] {
+            assert!(log.iter().any(|l| l == call), "no {call} in {log:?}");
+        }
     }
 }

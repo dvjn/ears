@@ -70,7 +70,11 @@ pub async fn postprocess(
         .error_for_status()?;
 
     let json: serde_json::Value = resp.json().await?;
-    let content = json["choices"][0]["message"]["content"]
+    let choice = &json["choices"][0];
+    if choice["finish_reason"] == "length" {
+        return Err(anyhow!("the reply was cut short"));
+    }
+    let content = choice["message"]["content"]
         .as_str()
         .ok_or_else(|| anyhow!("unexpected chat/completions response shape"))?
         .trim();
@@ -130,7 +134,9 @@ fn request_body(
 /// from the transcript. A small model sometimes answers a dictated question,
 /// follows a dictated command or refuses instead of cleaning up; those replies
 /// are mostly new words. Corrected names and filler removal stay within the
-/// allowance.
+/// allowance. A reply that is mostly new words only passes for a dictation of a
+/// few words, where it can be one misheard name, or in a script without spaces,
+/// where a "word" here is a whole phrase.
 fn resembles(transcript: &str, reply: &str) -> bool {
     fn words(s: &str) -> Vec<String> {
         s.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
@@ -138,13 +144,38 @@ fn resembles(transcript: &str, reply: &str) -> bool {
             .map(|w| w.to_lowercase().replace(['\'', '\u{2019}'], ""))
             .collect()
     }
-    let source: std::collections::HashSet<String> = words(transcript).into_iter().collect();
+    let source = words(transcript);
     let reply = words(reply);
     if reply.is_empty() {
         return source.is_empty();
     }
-    let new = reply.iter().filter(|w| !source.contains(*w)).count();
+    let new = reply.iter().filter(|w| !spoken(&source, w)).count();
     new <= 2.max(reply.len() * 3 / 10)
+        && (new * 2 <= reply.len() || source.len() <= 4 || transcript.contains(unspaced))
+}
+
+/// Whether the word was dictated: as it is, as several words written together
+/// ("get user name" as "getUserName"), or possibly as a number.
+fn spoken(source: &[String], word: &str) -> bool {
+    word.contains(|c: char| c.is_ascii_digit())
+        || (0..source.len()).any(|i| {
+            let mut rest = word;
+            for part in &source[i..] {
+                match rest.strip_prefix(part.as_str()) {
+                    Some("") => return true,
+                    Some(after) if !part.is_empty() => rest = after,
+                    _ => return false,
+                }
+            }
+            false
+        })
+}
+
+/// Chinese, Japanese, Thai, Lao, Burmese and Khmer, written without spaces.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+        | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')
 }
 
 #[cfg(test)]
@@ -212,5 +243,57 @@ mod tests {
         assert!(system.ends_with("<screen>\nscreen\n</screen>"));
         let user = body["messages"][1]["content"].as_str().unwrap();
         assert!(user.contains("<dictation>\nhi there\n</dictation>"));
+    }
+
+    #[test]
+    fn a_short_answer_is_not_the_dictation() {
+        let t = "please delete the old logs on the server tomorrow morning";
+        assert!(!resembles(t, "Done."));
+        assert!(!resembles(t, "Sure, okay."));
+        // Cancelled and corrected speech may still shrink to a few words.
+        assert!(resembles(t, "Tomorrow morning."));
+        assert!(resembles("engine x", "Nginx"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_short_is_not_used() {
+        let mut cfg = cfg(false);
+        cfg.base_url = crate::http::test_server::answering(
+            r#"{"choices":[{"finish_reason":"length","message":{"content":"So the plan"}}]}"#,
+        );
+        let t = "so the plan is to ship on friday";
+        assert!(postprocess(None, t, &cfg).await.is_err());
+        cfg.base_url = crate::http::test_server::answering(
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"So the plan is to ship."}}]}"#,
+        );
+        let cleaned = postprocess(None, t, &cfg).await.unwrap();
+        assert_eq!(cleaned, "So the plan is to ship.");
+    }
+
+    #[test]
+    fn words_written_together_or_as_digits_are_not_new() {
+        assert!(resembles("one hundred and twenty five", "125"));
+        assert!(resembles("a p i k e y", "API key"));
+        assert!(resembles("get user name by email", "getUserNameByEmail"));
+        // Runs of whole words only: "done" is not in "abandoned".
+        let t = "delete the abandoned branches on the server";
+        assert!(!resembles(t, "Done."));
+        // Here the reply also dropped "I think it was".
+        assert!(!resembles(
+            "uh I think it was cooper netties",
+            "Kubernetes."
+        ));
+    }
+
+    #[test]
+    fn text_without_spaces_is_not_one_word() {
+        assert!(resembles(
+            "えーと、今日は、その、天気が、いい、です",
+            "今日は天気がいいです。"
+        ));
+        assert!(resembles(
+            "嗯，我们，那个，明天，开会，吧",
+            "我们明天开会吧。"
+        ));
     }
 }
