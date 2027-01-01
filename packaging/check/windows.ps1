@@ -90,11 +90,11 @@ function Set-Settings([scriptblock]$change) {
     & $change $s.settings
     $s | ConvertTo-Json -Depth 9 | Set-Content $settings
 }
-function History { if (Test-Path $historyFile) { @(Get-Content $historyFile -Raw | ConvertFrom-Json) } else { @() } }
+function Past { if (Test-Path $historyFile) { @(Get-Content $historyFile -Raw | ConvertFrom-Json) } else { @() } }
 function Play { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "(New-Object System.Media.SoundPlayer '$Speech').PlaySync()" -WindowStyle Hidden -PassThru }
 # Dictate the clip: toggle, play it, and let the silence stop end it.
 function Dictate($name) {
-    $before = @(History).Count
+    $before = @(Past).Count
     Start-Process $exe toggle -Wait
     Start-Sleep 2
     $player = Play
@@ -102,7 +102,7 @@ function Dictate($name) {
     Shot "$name-recording"
     Check "${name}: overlay while recording" { Windows | Select-String 'ears - live' }
     $player.WaitForExit()
-    if (Wait-For 40 { @(History).Count -gt $before }) { Record "${name}: text" 'ok' (History)[0] }
+    if (Wait-For 40 { @(Past).Count -gt $before }) { Record "${name}: text" 'ok' (@(Past)[0]) }
     else { Record "${name}: text" 'FAIL' (Log) }
     Start-Sleep 1
     Shot "$name-done"
@@ -155,7 +155,7 @@ Check 'settings kept' {
     $s = (Get-Content $settings -Raw | ConvertFrom-Json).settings
     if ($s.silence_stop_secs -eq 4 -and $s.history_limit -eq 7 -and $s.stt_servers[0].name -eq 'Mine' -and $s.stt_servers[0].api_key -eq 'k-123') { 'all four values' }
 }
-Check 'history kept' { (History)[0] -eq 'an older dictation' }
+Check 'history kept' { @(Past)[0] -eq 'an older dictation' }
 
 # --- Second launches ---
 $first = (Ears).Id
@@ -186,6 +186,15 @@ Get-ChildItem $cable -Filter *.cat | ForEach-Object {
     if ($cert) {
         $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher', 'LocalMachine')
         $store.Open('ReadWrite'); $store.Add($cert); $store.Close()
+    }
+}
+# Server editions deny the microphone to desktop apps until someone allows it.
+foreach ($key in 'HKLM:', 'HKCU:') {
+    foreach ($sub in '', '\NonPackaged') {
+        $path = "$key\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone$sub"
+        if (-not (Test-Path $path)) { New-Item -Force $path | Out-Null }
+        Record "microphone permission $key$sub" 'info' (Get-ItemProperty $path).Value
+        Set-ItemProperty $path Value Allow
     }
 }
 Start-Service AudioEndpointBuilder, Audiosrv -ErrorAction SilentlyContinue
@@ -241,7 +250,7 @@ if (Select-String -Path $exe -Pattern 'tinyasr-models' -SimpleMatch -Quiet) {
     Dictate 'offline'
 
     # The microphone goes away while recording.
-    $before = @(History).Count
+    $before = @(Past).Count
     Start-Process $exe toggle -Wait
     Start-Sleep 2
     Play | Out-Null
@@ -249,7 +258,7 @@ if (Select-String -Path $exe -Pattern 'tinyasr-models' -SimpleMatch -Quiet) {
     Get-PnpDevice -Class MEDIA -Status OK | Where-Object FriendlyName -like '*VB-Audio*' | Disable-PnpDevice -Confirm:$false
     Start-Sleep 20
     Shot 'unplugged'
-    Record 'microphone unplugged mid-dictation' 'info' "history $before -> $(@(History).Count): $((History)[0]); $(Log)"
+    Record 'microphone unplugged mid-dictation' 'info' "history $before -> $(@(Past).Count): $(@(Past)[0]); $(Log)"
     Check 'unplugged: still running' { Ears | ForEach-Object Id }
     Quit
 } else { Record 'this device' 'info' 'not in this release' }

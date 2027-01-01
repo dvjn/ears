@@ -36,7 +36,9 @@ wait_for() { # seconds, command...
 }
 install_dmg() {
   local mnt; mnt=$(mktemp -d)
-  hdiutil attach -quiet -nobrowse -mountpoint "$mnt" "$1" || return 1
+  # The image shows the license first: answer it.
+  yes | PAGER=cat hdiutil attach -nobrowse -mountpoint "$mnt" "$1" > "$out/hdiutil.txt" 2>&1
+  [ -d "$mnt/ears.app" ] || { tail -5 "$out/hdiutil.txt"; return 1; }
   if [ -e "$app" ]; then mv "$app" "$(mktemp -d)/"; fi
   cp -R "$mnt/ears.app" /Applications/ || return 1
   ls "$mnt"; hdiutil detach -quiet "$mnt"
