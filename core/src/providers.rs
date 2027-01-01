@@ -4,7 +4,7 @@
 use serde::Serialize;
 use std::time::Duration;
 
-use crate::http::{http_client, validate_base_url};
+use crate::http::{http_client, require_certificates, validate_base_url};
 use crate::settings::ProviderKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,6 +174,7 @@ async fn health(base_url: &str) -> Result<Health, String> {
 /// ears service, and list its models for the role.
 pub async fn check(role: Role, base_url: &str, api_key: &str) -> Result<ProviderStatus, String> {
     validate_base_url(base_url).map_err(|_| "Enter an http:// or https:// URL".to_string())?;
+    require_certificates(base_url)?;
     let (kind, streaming) = match health(base_url).await? {
         Health::Ears { service, streaming } => {
             let want = match role {

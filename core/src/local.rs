@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tinyasr::{Files, Models, Options, Transcription, Word};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::http::{client_builder, require_certificates};
 use crate::{Event, EventSink};
 
 const LANG: &str = "en";
@@ -66,7 +67,10 @@ impl Device {
         for file in [&ASR, &VAD] {
             download(&dir, file).await.map_err(|e| {
                 eprintln!("[local] downloading {} failed: {e:#}", file.name);
-                "Couldn't download the speech model".to_string()
+                match require_certificates(file.url) {
+                    Err(why) => why,
+                    Ok(()) => "Couldn't download the speech model".to_string(),
+                }
             })?;
         }
         self.read(dir).await.map(|_| ())
@@ -193,7 +197,7 @@ fn unpack(packed: &[u8], sha256: &str) -> Result<Vec<u8>> {
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        client_builder()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(30))
             .build()

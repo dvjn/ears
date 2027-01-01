@@ -3,7 +3,7 @@
 use anyhow::{anyhow, Result};
 use std::path::Path;
 
-use crate::http::{http_client, validate_base_url};
+use crate::http::{http_client, require_certificates, validate_base_url};
 use crate::settings::CaptureMethod;
 
 #[derive(Clone)]
@@ -32,6 +32,7 @@ pub async fn postprocess(
     cfg: &PostProcessConfig,
 ) -> Result<String> {
     validate_base_url(&cfg.base_url).map_err(|e| anyhow!(e))?;
+    require_certificates(&cfg.base_url).map_err(|e| anyhow!(e))?;
 
     let mut context = None;
     if cfg.use_screenshot && !cfg.cleanup_tuned {

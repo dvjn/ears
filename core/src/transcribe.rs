@@ -6,7 +6,7 @@ use reqwest::multipart;
 use rubato::{audioadapter_buffers::direct::InterleavedSlice, Fft, FixedSync, Resampler};
 use std::time::Duration;
 
-use crate::http::{http_client, validate_base_url};
+use crate::http::{http_client, require_certificates, validate_base_url};
 use crate::session::ApiConfig;
 
 pub(crate) const TARGET_RATE: u32 = 16000;
@@ -63,6 +63,7 @@ async fn transcribe_wav(
     timeout: Option<Duration>,
 ) -> Result<String> {
     validate_base_url(&config.base_url).map_err(|e| anyhow!(e))?;
+    require_certificates(&config.base_url).map_err(|e| anyhow!(e))?;
 
     let wav = encode_wav(samples_16k, TARGET_RATE);
     let part = multipart::Part::bytes(wav)
