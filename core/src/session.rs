@@ -32,6 +32,7 @@ use crate::{Event, EventSink};
 // VAD tuning (milliseconds).
 const FRAME_MS: f32 = 30.0; // analysis frame size
 const SPEECH_ONSET_MS: f32 = 150.0; // voiced run needed to enter speech
+const VOICE_MS: f32 = 60.0; // voiced run that breaks a silence; a click is shorter
 const UTTERANCE_GAP_MS: f32 = 600.0; // silence run that ends an utterance
 const PREROLL_MS: f32 = 200.0; // audio kept before onset so words aren't clipped
                                // During continuous speech (no pause), force a chunk after this long so the
@@ -472,14 +473,26 @@ async fn run_vad_loop(
             seg.extend_from_slice(&frame);
 
             let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
-            let threshold = noise * 3.0 + 0.005;
+            // The noise estimate follows the quietest frames, during speech too:
+            // down fast, up by about 1.4 dB a second. Averaging would let quiet
+            // speech raise it. Zeros are a microphone still waking up.
+            if rms > 0.0 {
+                noise = if rms < noise {
+                    noise * 0.8 + rms * 0.2
+                } else {
+                    (noise * 1.005).min(rms)
+                };
+            }
+            let threshold = noise * 3.0 + 0.001;
             // Feeds the overlay's waveform, every frame (~33 Hz).
             events.emit(Event::MicLevel(rms));
 
             if rms > threshold {
                 voiced_ms += FRAME_MS;
-                silence_ms = 0.0;
-                *last_activity.lock().unwrap() = Instant::now();
+                if voiced_ms >= VOICE_MS {
+                    silence_ms = 0.0;
+                    *last_activity.lock().unwrap() = Instant::now();
+                }
                 if !in_speech && voiced_ms >= SPEECH_ONSET_MS {
                     in_speech = true;
                     speaking.store(true, Ordering::Release);
@@ -491,9 +504,8 @@ async fn run_vad_loop(
                 silence_ms += FRAME_MS;
                 voiced_ms = 0.0;
                 if !in_speech {
-                    // Adapt the noise floor and keep only a short pre-roll so the
-                    // segment buffer doesn't grow during quiet periods.
-                    noise = noise * 0.95 + rms * 0.05;
+                    // Keep only a short pre-roll so the segment buffer doesn't
+                    // grow during quiet periods.
                     if seg.len() > preroll {
                         let excess = seg.len() - preroll;
                         seg.drain(..excess);
@@ -630,7 +642,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::test_server::{answering_each, mute};
+    use crate::http::test_server::{answering, answering_each, mute};
 
     struct Ignore;
     impl EventSink for Ignore {
@@ -691,5 +703,66 @@ mod tests {
             panic!("no text");
         };
         assert_eq!(text, "two three");
+    }
+
+    /// The seconds of audio kept for the final pass.
+    async fn kept(mut session: Session) -> f32 {
+        session.sink.lock().unwrap().take();
+        session.proc_task.take().unwrap().await.unwrap();
+        let samples = session.speech_audio.lock().unwrap().len();
+        samples as f32 / TARGET_RATE as f32
+    }
+
+    #[tokio::test]
+    async fn quiet_speech_is_kept() {
+        let url = answering(r#"{"text":"words"}"#);
+        let session = Session::fake(Session::fake_config(url), Arc::new(Ignore));
+        hear(&session, 0.0003, 600);
+        // 12 s at -45 dB, as a phone at arm's length records it.
+        for _ in 0..20 {
+            hear(&session, 0.0056, 300);
+            hear(&session, 0.001, 90);
+            hear(&session, 0.0056, 210);
+        }
+        hear(&session, 0.0003, 3000);
+        let kept = kept(session).await;
+        assert!((11.5..13.5).contains(&kept), "kept {kept} s");
+    }
+
+    #[tokio::test]
+    async fn a_voice_getting_quieter_does_not_look_like_silence() {
+        let session = Session::fake(Session::fake_config(mute()), Arc::new(Ignore));
+        hear(&session, 0.0003, 600);
+        hear(&session, 0.1, 600);
+        for _ in 0..15 {
+            hear(&session, 0.0056, 90);
+            hear(&session, 0.0003, 30);
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert!(!session.silent_for(Duration::from_secs(1)));
+        }
+    }
+
+    #[tokio::test]
+    async fn clicks_do_not_look_like_speech() {
+        let session = Session::fake(Session::fake_config(mute()), Arc::new(Ignore));
+        hear(&session, 0.3, 600);
+        for _ in 0..12 {
+            hear(&session, 0.05, 30);
+            hear(&session, 0.001, 90);
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        assert!(session.silent_for(Duration::from_secs(1)));
+    }
+
+    #[tokio::test]
+    async fn noise_is_not_kept() {
+        let url = answering(r#"{"text":"words"}"#);
+        let session = Session::fake(Session::fake_config(url), Arc::new(Ignore));
+        // A noisy room, a sentence, then a fan that starts.
+        hear(&session, 0.01, 10_000);
+        hear(&session, 0.1, 2000);
+        hear(&session, 0.05, 30_000);
+        let kept = kept(session).await;
+        assert!((2.0..8.0).contains(&kept), "kept {kept} s");
     }
 }
