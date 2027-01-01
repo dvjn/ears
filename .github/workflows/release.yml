@@ -116,6 +116,25 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: mise run build
 
+      - name: Fetch the AppImage tools
+        # cargo-packager keeps tools it finds in its cache. Its own download
+        # leaves AppRun at mode 0744, which appimagetool refuses, and takes the
+        # newest build of the plugin that carries appimagetool. Remove this once
+        # https://github.com/crabnebula-dev/cargo-packager/issues/492 is released.
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          mkdir -p ~/.cache/.cargo-packager/AppImage
+          cd ~/.cache/.cargo-packager/AppImage
+          curl -fsSL --retry 3 -o AppRun-x86_64 \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          curl -fsSL --retry 3 -o linuxdeploy-plugin-appimage.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+          sha256sum --check --strict <<'EOF'
+          f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  AppRun-x86_64
+          992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3  linuxdeploy-plugin-appimage.AppImage
+          EOF
+          chmod 755 AppRun-x86_64 linuxdeploy-plugin-appimage.AppImage
+
       - name: Package
         env:
           TARGET: ${{ matrix.target }}
