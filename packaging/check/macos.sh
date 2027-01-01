@@ -34,6 +34,8 @@ wait_for() { # seconds, command...
   local end=$((SECONDS + $1)); shift
   until "$@"; do [ $SECONDS -lt $end ] || return 1; sleep 0.5; done
 }
+# macOS has no timeout(1), and dialogs can block open and osascript.
+limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 install_dmg() {
   local mnt; mnt=$(mktemp -d)
   # The image shows the license first: answer it.
@@ -44,7 +46,7 @@ install_dmg() {
   ls "$mnt"; hdiutil detach -quiet "$mnt"
   /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
 }
-launch() { open -a "$app" --stderr "$out/ears.log"; wait_for 15 pid; sleep 4; }
+launch() { limit 20 open -a "$app" --stderr "$out/ears.log"; wait_for 15 pid; sleep 4; }
 not_running() { ! pgrep -x ears >/dev/null; }
 quit() { pkill -x ears; wait_for 10 not_running; }
 set_json() { # jq filter over settings.json, while ears isn't running
@@ -92,12 +94,19 @@ check "new release installs over it" install_dmg "$new"
 check "bundle signature valid" codesign --verify --deep --strict --verbose=2 "$app"
 record "signature" info "$(codesign -dvv "$app" 2>&1)"
 record "architecture" info "$(lipo -archs "$bin")"
-mkdir /tmp/quarantined; ditto "$app" /tmp/quarantined/ears.app
-xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" /tmp/quarantined/ears.app
-open /tmp/quarantined/ears.app 2> "$out/quarantine.txt"
-sleep 8; shot quarantined-first-launch
-record "first launch of a browser download" info "$(osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "CoreServicesUIAgent")' 2>&1) $(cat "$out/quarantine.txt")"
-pkill CoreServicesUIAgent; pkill -x ears
+# The Gatekeeper dialog for the app as it ships, and signed ad hoc as a whole.
+gatekeeper() { # name
+  local copy=/tmp/$1/ears.app
+  mkdir "/tmp/$1"; ditto "$app" "$copy"
+  [ "$1" = resigned ] && codesign --force --deep -s - "$copy"
+  xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$copy"
+  limit 20 open "$copy" & sleep 12
+  shot "browser-download-$1"
+  record "browser download, $1" info "$(limit 20 osascript -e 'tell application "System Events" to get {value of static texts, name of buttons} of windows of (processes whose name is "CoreServicesUIAgent")' 2>&1)"
+  pkill CoreServicesUIAgent; pkill -x ears; wait_for 10 not_running
+}
+gatekeeper shipped
+gatekeeper resigned
 
 # --- Start ---
 launch
@@ -117,7 +126,7 @@ check "second launch opens the window" has_window
 check "still one instance" test "$(pgrep -x ears | tr '\n' ' ')" = "$first "
 shot main-window
 quit; launch
-open -a "$app"; sleep 3
+limit 20 open -a "$app"; sleep 3
 check "opening the app again shows the window" has_window
 shot reopened
 quit
@@ -128,8 +137,8 @@ launch
 check "settings file created" ls -l "$data/settings.json"
 "$bin" toggle; sleep 5
 shot microphone-prompt
-record "microphone prompt" info "$(osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "UserNotificationCenter")' 2>&1)"
-osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click (first button of window 1 whose name is "Allow" or name is "OK")'
+record "microphone prompt" info "$(limit 20 osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "UserNotificationCenter")' 2>&1)"
+limit 20 osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click (first button of window 1 whose name is "Allow" or name is "OK")'
 sleep 3; shot microphone-allowed
 record "toggle with no audio" info "$(tail -5 "$out/ears.log")"
 quit
@@ -139,7 +148,7 @@ brew install --quiet --cask blackhole-2ch >/dev/null 2>&1
 brew install --quiet switchaudio-osx >/dev/null 2>&1
 sudo killall coreaudiod; sleep 5
 SwitchAudioSource -t input -s "BlackHole 2ch"; SwitchAudioSource -t output -s "BlackHole 2ch"
-osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
+limit 20 osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
 record "audio devices" info "$(SwitchAudioSource -a)"
 grant kTCCServiceMicrophone
 python3 "$here/fake_stt.py" 18080 "$out/server.log" "Hello from the fake server." &
@@ -159,10 +168,10 @@ grant kTCCServiceAccessibility
 grant kTCCServicePostEvent
 set_json '.settings.auto_type = true'
 launch
-osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document'
+limit 20 osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document'
 sleep 2
 dictate typing
-typed=$(osascript -e 'tell application "TextEdit" to get text of document 1')
+typed=$(limit 20 osascript -e 'tell application "TextEdit" to get text of document 1')
 check "typing: reached TextEdit" test "$typed" = "Hello from the fake server."
 pkill -x TextEdit
 quit
