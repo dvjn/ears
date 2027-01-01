@@ -35,6 +35,62 @@ pub fn validate_base_url(base_url: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Local servers for the tests. Each returns its base URL.
+#[cfg(test)]
+pub(crate) mod test_server {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn listen() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    /// Takes connections and never answers.
+    pub fn mute() -> String {
+        let (listener, url) = listen();
+        std::mem::forget(listener);
+        url
+    }
+
+    /// Answers every request with this JSON.
+    pub fn answering(json: &'static str) -> String {
+        let (listener, url) = listen();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let (mut request, mut buf) = (Vec::new(), [0; 4096]);
+                while !complete(&request) {
+                    match conn.read(&mut buf) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+            }
+        });
+        url
+    }
+
+    /// The headers and the whole body they announce are in.
+    fn complete(request: &[u8]) -> bool {
+        let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
+        let length = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map_or(0, |l| l.trim().parse().unwrap());
+        request.len() >= end + 4 + length
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_base_url;

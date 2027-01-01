@@ -178,4 +178,43 @@ mod tests {
         let b = r.process(&[4.0]);
         assert_eq!([a, b].concat(), vec![1.0, 2.0, 3.0]);
     }
+
+    struct Ignore;
+    impl EventSink for Ignore {
+        fn emit(&self, _event: Event) {}
+    }
+
+    /// As when the network goes away mid-dictation: the connection stays open
+    /// and nothing sent gets through.
+    #[tokio::test]
+    async fn a_server_that_stops_reading_does_not_hold_up_the_end() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (conn, _) = listener.accept().await.unwrap();
+            let _ws = tokio_tungstenite::accept_async(conn).await.unwrap();
+            std::future::pending::<()>().await
+        });
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        // 8 MB, more than the socket buffers hold.
+        for _ in 0..64 {
+            tx.send(vec![0.1; 64 * 1024]).unwrap();
+        }
+        drop(tx); // the recording stopped
+        let connected = Arc::new(AtomicBool::new(false));
+        let run = run(
+            Arc::new(Ignore),
+            crate::session::Session::fake_config(url),
+            rx,
+            connected.clone(),
+            Arc::default(),
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(20), run).await;
+        assert!(connected.load(Ordering::Acquire));
+        assert!(ended.is_ok(), "still sending to a dead server");
+    }
 }

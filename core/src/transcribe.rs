@@ -144,4 +144,14 @@ mod tests {
         let s = vec![0.1, 0.2, 0.3];
         assert_eq!(resample_to_16k(s.clone(), 16000).unwrap(), s);
     }
+
+    #[tokio::test]
+    async fn an_answer_without_text_is_an_error() {
+        use crate::http::test_server::answering;
+        let config = crate::session::Session::fake_config;
+        let failed = config(answering(r#"{"error":{"message":"overloaded"}}"#));
+        assert!(transcribe(vec![0.0; 160], &failed, None).await.is_err());
+        let silent = config(answering(r#"{"text":""}"#));
+        assert_eq!(transcribe(vec![0.0; 160], &silent, None).await.unwrap(), "");
+    }
 }

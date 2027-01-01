@@ -213,4 +213,29 @@ mod tests {
         let user = body["messages"][1]["content"].as_str().unwrap();
         assert!(user.contains("<dictation>\nhi there\n</dictation>"));
     }
+
+    #[test]
+    fn a_short_answer_is_not_the_dictation() {
+        let t = "please delete the old logs on the server tomorrow morning";
+        assert!(!resembles(t, "Done."));
+        assert!(!resembles(t, "Sure, okay."));
+        // Cancelled and corrected speech may still shrink to a few words.
+        assert!(resembles(t, "Tomorrow morning."));
+        assert!(resembles("engine x", "Nginx"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_short_is_not_used() {
+        let mut cfg = cfg(false);
+        cfg.base_url = crate::http::test_server::answering(
+            r#"{"choices":[{"finish_reason":"length","message":{"content":"So the plan"}}]}"#,
+        );
+        let t = "so the plan is to ship on friday";
+        assert!(postprocess(None, t, &cfg).await.is_err());
+        cfg.base_url = crate::http::test_server::answering(
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"So the plan is to ship."}}]}"#,
+        );
+        let cleaned = postprocess(None, t, &cfg).await.unwrap();
+        assert_eq!(cleaned, "So the plan is to ship.");
+    }
 }

@@ -571,3 +571,100 @@ async fn finalize_segment(
         }
     }
 }
+
+#[cfg(test)]
+impl Session {
+    pub(crate) fn fake_config(base_url: String) -> ApiConfig {
+        ApiConfig {
+            api_key: String::new(),
+            base_url,
+            model: String::new(),
+            language: None,
+            stream: false,
+            input_device: None,
+            device: None,
+        }
+    }
+
+    /// A session with no microphone: the tests send audio to its `sink`.
+    pub(crate) fn fake(config: ApiConfig, events: Arc<dyn EventSink>) -> Session {
+        let (tx, rx) = unbounded_channel();
+        let mut session = Session {
+            id: u64::MAX,
+            stop: Arc::default(),
+            committed: Arc::default(),
+            speech_audio: Arc::default(),
+            sample_rate: TARGET_RATE,
+            config: config.clone(),
+            last_activity: Arc::new(Mutex::new(Instant::now())),
+            had_speech: Arc::default(),
+            mic_failed: Arc::default(),
+            sink: Arc::new(Mutex::new(Some(tx))),
+            capture_thread: None,
+            proc_task: None,
+            stream_task: None,
+        };
+        session.proc_task = Some(tokio::spawn(run_vad_loop(
+            events,
+            config,
+            rx,
+            TARGET_RATE,
+            Preview {
+                committed: session.committed.clone(),
+                stream_tx: None,
+                streaming: Arc::default(),
+            },
+            session.speech_audio.clone(),
+            session.last_activity.clone(),
+            session.had_speech.clone(),
+        )));
+        session
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::test_server::mute;
+
+    struct Ignore;
+    impl EventSink for Ignore {
+        fn emit(&self, _event: Event) {}
+    }
+
+    /// `ms` of sound at this level.
+    fn hear(session: &Session, level: f32, ms: usize) {
+        let samples = vec![level; TARGET_RATE as usize * ms / 1000];
+        let sink = session.sink.lock().unwrap();
+        sink.as_ref().unwrap().send(samples).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_slow_server_does_not_look_like_silence() {
+        let session = Session::fake(Session::fake_config(mute()), Arc::new(Ignore));
+        // One utterance, whose preview request gets no answer.
+        hear(&session, 0.3, 600);
+        hear(&session, 0.001, 800);
+        // Still talking for a while after it.
+        for _ in 0..30 {
+            hear(&session, 0.3, 60);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert!(!session.silent_for(Duration::from_secs(1)));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_server_does_not_hold_up_the_end() {
+        let session = Session::fake(Session::fake_config(mute()), Arc::new(Ignore));
+        for _ in 0..5 {
+            hear(&session, 0.3, 600);
+            hear(&session, 0.001, 800);
+        }
+        let stopped = tokio::time::Instant::now();
+        let result = session.shutdown().await;
+        assert!(matches!(result, FinalTranscript::Error(_)));
+        // One request may have to time out (30 s), then the final pass (15 s).
+        let took = stopped.elapsed();
+        assert!(took < Duration::from_secs(50), "took {took:?}");
+    }
+}
