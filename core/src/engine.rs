@@ -269,6 +269,11 @@ impl Engine {
         if let Some(session) = running {
             drop(session);
             self.start_live().await.map_err(|e| e.to_string())?;
+            // It may not have started: this server or device can't transcribe.
+            if matches!(*self.recording.lock().unwrap(), RecordingState::Idle) {
+                self.shell.hide_overlay();
+                self.shell.set_tray_recording(false);
+            }
         }
         Ok(())
     }

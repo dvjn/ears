@@ -70,7 +70,11 @@ pub async fn postprocess(
         .error_for_status()?;
 
     let json: serde_json::Value = resp.json().await?;
-    let content = json["choices"][0]["message"]["content"]
+    let choice = &json["choices"][0];
+    if choice["finish_reason"] == "length" {
+        return Err(anyhow!("the reply was cut short"));
+    }
+    let content = choice["message"]["content"]
         .as_str()
         .ok_or_else(|| anyhow!("unexpected chat/completions response shape"))?
         .trim();
@@ -130,7 +134,8 @@ fn request_body(
 /// from the transcript. A small model sometimes answers a dictated question,
 /// follows a dictated command or refuses instead of cleaning up; those replies
 /// are mostly new words. Corrected names and filler removal stay within the
-/// allowance.
+/// allowance. A reply that is mostly new words only passes for a dictation of a
+/// few words, where it can be one misheard name.
 fn resembles(transcript: &str, reply: &str) -> bool {
     fn words(s: &str) -> Vec<String> {
         s.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
@@ -144,7 +149,7 @@ fn resembles(transcript: &str, reply: &str) -> bool {
         return source.is_empty();
     }
     let new = reply.iter().filter(|w| !source.contains(*w)).count();
-    new <= 2.max(reply.len() * 3 / 10)
+    new <= 2.max(reply.len() * 3 / 10) && (new * 2 <= reply.len() || source.len() <= 4)
 }
 
 #[cfg(test)]

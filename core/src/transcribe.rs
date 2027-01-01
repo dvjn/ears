@@ -85,7 +85,10 @@ async fn transcribe_wav(
     let resp = req.send().await?.error_for_status()?;
 
     let json: serde_json::Value = resp.json().await?;
-    Ok(json["text"].as_str().unwrap_or("").trim().to_string())
+    let text = json["text"]
+        .as_str()
+        .ok_or_else(|| anyhow!("the server's answer has no transcript"))?;
+    Ok(text.trim().to_string())
 }
 
 pub(crate) fn resample_to_16k(samples: Vec<f32>, from_rate: u32) -> Result<Vec<f32>> {

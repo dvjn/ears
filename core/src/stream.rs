@@ -18,6 +18,10 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 use crate::session::ApiConfig;
 use crate::{Event, EventSink};
 
+/// A send the server doesn't take for this long: it is gone, even if the
+/// connection never says so.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Converts mono audio from the device rate to 16 kHz as it arrives. Linear
 /// interpolation is plenty for a preview; the final pass resamples properly.
 pub struct LinearResampler {
@@ -101,9 +105,11 @@ pub async fn run(
     eprintln!("[stream] connected");
     let (mut tx, mut rx) = ws.split();
 
-    let reader = {
+    // In a set, so it ends with this task.
+    let mut reader = tokio::task::JoinSet::new();
+    {
         let events = events.clone();
-        tokio::spawn(async move {
+        reader.spawn(async move {
             while let Some(Ok(msg)) = rx.next().await {
                 let Message::Text(text) = msg else { continue };
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -132,25 +138,31 @@ pub async fn run(
                     _ => {}
                 }
             }
-        })
-    };
+        });
+    }
 
+    let mut taken = true;
     while let Some(chunk) = audio.recv().await {
         let bytes: Vec<u8> = chunk
             .iter()
             .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
             .collect();
-        if tx.send(Message::Binary(bytes.into())).await.is_err() {
+        let send = tx.send(Message::Binary(bytes.into()));
+        taken = matches!(tokio::time::timeout(SEND_TIMEOUT, send).await, Ok(Ok(())));
+        if !taken {
             break;
         }
     }
-    let _ = tx
-        .send(Message::Text(r#"{"type":"close"}"#.to_string().into()))
-        .await;
+    if taken {
+        let close = tx.send(Message::Text(r#"{"type":"close"}"#.to_string().into()));
+        let _ = tokio::time::timeout(SEND_TIMEOUT, close).await;
+    }
     // The preview is only cosmetic once recording stops; don't hold up the
     // final pass for long.
-    let _ = tokio::time::timeout(Duration::from_secs(2), reader).await;
-    let _ = tx.close().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), reader.join_next()).await;
+    if taken {
+        let _ = tokio::time::timeout(Duration::from_secs(2), tx.close()).await;
+    }
 }
 
 #[cfg(test)]

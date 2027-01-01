@@ -79,12 +79,18 @@ impl Device {
         if let Some(models) = self.loaded() {
             return Ok(models);
         }
-        let missing = "the speech model isn't downloaded yet.".to_string();
-        let Ok(_busy) = self.busy.try_lock() else {
-            return Err("the speech model isn't ready yet. Try again in a moment.".to_string());
-        };
         if ![&ASR, &VAD].iter().all(|f| dir.join(f.name).exists()) {
-            return Err(missing);
+            return Err(if self.busy.try_lock().is_err() {
+                "the speech model isn't ready yet. Try again in a moment.".to_string()
+            } else {
+                "the speech model isn't downloaded yet.".to_string()
+            });
+        }
+        // Nothing left to download: at most, another caller is loading them,
+        // as the app does when it starts.
+        let _busy = self.busy.lock().await;
+        if let Some(models) = self.loaded() {
+            return Ok(models);
         }
         self.read(dir).await
     }
