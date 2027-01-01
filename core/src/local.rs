@@ -234,10 +234,12 @@ pub fn live(
         Ok(s) => s,
         Err(e) => return events.emit(Event::LiveError(e)),
     };
-    let report = |updates: Vec<tinyasr::Event>| {
+    let mut steady = Steady::default();
+    let mut report = |updates: Vec<tinyasr::Event>| {
         for update in updates {
             match update {
                 tinyasr::Event::Commit(words) => {
+                    steady.commit(words.len());
                     let full = {
                         let mut c = committed.lock().unwrap();
                         append(&mut c, &words);
@@ -245,10 +247,11 @@ pub fn live(
                     };
                     events.emit(Event::LiveCommit(full));
                 }
-                tinyasr::Event::Partial { open, tail } => {
+                tinyasr::Event::Partial { mut open, tail } => {
+                    open.extend(tail);
+                    steady.partial(&mut open);
                     let mut text = String::new();
                     append(&mut text, &open);
-                    append(&mut text, &tail);
                     events.emit(Event::LivePartial(text));
                 }
                 _ => {}
@@ -263,6 +266,37 @@ pub fn live(
         report(session.push(&chunk));
     }
     report(session.finish());
+}
+
+/// Keeps the open sentence still. The model goes over it again a few times a
+/// second and keeps changing its mind about punctuation and capitals; a word
+/// that is otherwise the same stays as first shown until it is final.
+#[derive(Default)]
+struct Steady {
+    /// The words shown after the committed ones.
+    shown: Vec<String>,
+}
+
+impl Steady {
+    fn commit(&mut self, words: usize) {
+        self.shown.drain(..words.min(self.shown.len()));
+    }
+
+    fn partial(&mut self, words: &mut [Word]) {
+        for (word, shown) in words.iter_mut().zip(&self.shown) {
+            if bare(&word.text).eq(bare(shown)) {
+                word.text.clone_from(shown);
+            }
+        }
+        self.shown = words.iter().map(|w| w.text.clone()).collect();
+    }
+}
+
+/// A word without its case and punctuation.
+fn bare(word: &str) -> impl Iterator<Item = char> + '_ {
+    word.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
 }
 
 fn append(text: &mut String, words: &[Word]) {
@@ -294,6 +328,30 @@ mod tests {
         append(&mut text, &[word("So", false), word("the", false)]);
         append(&mut text, &[word("plan", false), word("s", true)]);
         assert_eq!(text, "So the plans");
+    }
+
+    #[test]
+    fn open_words_keep_their_punctuation_until_final() {
+        let words =
+            |text: &str| -> Vec<Word> { text.split_whitespace().map(|w| word(w, false)).collect() };
+        let mut steady = Steady::default();
+        let show = |steady: &mut Steady, text: &str| {
+            let mut w = words(text);
+            steady.partial(&mut w);
+            let mut out = String::new();
+            append(&mut out, &w);
+            out
+        };
+        assert_eq!(show(&mut steady, "so the plan."), "so the plan.");
+        // Only case and punctuation changed: nothing moves.
+        assert_eq!(show(&mut steady, "So, the plan is"), "so the plan. is");
+        // A different word shows at once.
+        assert_eq!(show(&mut steady, "So the plant is"), "so the plant is");
+        // Words that became final no longer count.
+        steady.commit(2);
+        assert_eq!(show(&mut steady, "Plant, is on"), "plant is on");
+        steady.commit(9);
+        assert_eq!(show(&mut steady, "Next."), "Next.");
     }
 
     #[test]
