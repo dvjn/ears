@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.PersistableBundle
 import android.text.InputType
+import java.text.BreakIterator
 
 fun isPassword(inputType: Int): Boolean {
     val variation = inputType and InputType.TYPE_MASK_VARIATION
@@ -27,6 +28,12 @@ fun takesWords(inputType: Int): Boolean = when (inputType and InputType.TYPE_MAS
 /** [text] with a space in front if it would stick to what is [before] the cursor. */
 fun spaced(text: String, before: CharSequence?): String =
     if (before.isNullOrEmpty() || before.last().isWhitespace()) text else " $text"
+
+/** How long the last character of [text] is, with all that belongs to an emoji or an accent. */
+fun lastCharacter(text: CharSequence): Int = BreakIterator.getCharacterInstance().run {
+    setText(text.toString())
+    last() - maxOf(previous(), 0)
+}
 
 /**
  * Whether [text] shows up before the cursor, as [before] reads it there.

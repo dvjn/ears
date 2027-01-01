@@ -28,10 +28,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
 
     interface Listener {
         /** [state] or [preview] changed. */
-        fun onChanged()
-
-        /** How loud the microphone is, 0 to 1. */
-        fun onLevel(level: Float) {}
+        fun onChanged() {}
 
         /**
          * The dictation ended; [state] is Idle again. [text] is what was said,
@@ -47,7 +44,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
     val preview: String
         get() = listOf(committed, partial).filter { it.isNotBlank() }.joinToString(" ")
 
-    /** What to show while listening, before there is a [preview]. */
+    /** What to show while there is no [preview]. */
     var hint by mutableStateOf("")
         private set
 
@@ -66,7 +63,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
     private var committed by mutableStateOf("")
     private var partial by mutableStateOf("")
 
-    /** Why the dictation stopped, when it wasn't the user or a pause. */
+    /** Why the dictation stopped, when it wasn't the user. */
     private var reason: String? = null
 
     fun micAllowed() =
@@ -109,6 +106,8 @@ class Dictator(private val context: Context, private val listener: Listener) {
         if (state != State.Listening) return
         reason = why
         run.recorder?.stop()
+        level = 0f
+        hint = "Transcribing…"
         state = State.Working
         listener.onChanged()
         worker.execute {
@@ -143,7 +142,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
         val text = (result as? Transcript.Text)?.text ?: preview.ifEmpty { null }
         run = null
         state = State.Idle
-        listener.onDone(text, reason ?: result.problem())
+        listener.onDone(text, listOfNotNull(reason, result.problem()).joinToString(". ").ifEmpty { null })
     }
 
     private inner class Run : DictationEvents {
@@ -169,11 +168,13 @@ class Dictator(private val context: Context, private val listener: Listener) {
                 // Twice in a row, as it can pass while the microphone starts.
                 val taken = silenced && recorder?.silenced() == true
                 silenced = recorder?.silenced() == true
+                val silence = prefs.silenceStopSecs
                 when {
                     inCall() && !startedInCall -> stop("A call took the microphone")
                     taken -> stop("The microphone is off, or another app is using it")
                     !hears && running > GIVE_UP_MS -> stop("No sound came from the microphone")
-                    running > MAX_SECS * 1000L || silent(prefs.silenceStopSecs) -> stop()
+                    running > MAX_SECS * 1000L -> stop("Stopped after ${MAX_SECS / 60} minutes, the longest it listens")
+                    silent(silence) -> stop("Stopped after $silence seconds of silence")
                     else -> {
                         if (!hears && running > NO_SOUND_MS) hint("No sound from the microphone. Is it muted?")
                         main.postDelayed(this, WATCH_MS)
@@ -183,9 +184,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
         }
 
         private fun hint(text: String) {
-            if (hint == text || run !== this) return
-            hint = text
-            listener.onChanged()
+            if (run === this && state == State.Listening) hint = text
         }
 
         private fun inCall() = audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION
@@ -226,9 +225,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
 
         override fun level(rms: Float) {
             main.post {
-                if (run !== this || state != State.Listening) return@post
-                level = toLevel(rms)
-                listener.onLevel(level)
+                if (run === this && state == State.Listening) level = toLevel(rms)
             }
         }
 

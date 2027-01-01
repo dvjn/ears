@@ -65,7 +65,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     /** The field the running dictation is for, and its app. */
     private var target = 0
     private var targetApp: String? = null
-    private val leave = Runnable { dictator.stop() }
+    private val leave = Runnable { dictator.stop("Stopped when you left the app") }
 
     /** Android has turned the service off. */
     private var closed = false
@@ -79,7 +79,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            dictator.stop()
+            dictator.stop("Stopped when the screen turned off")
             update()
         }
     }
@@ -145,7 +145,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
         val type = editor?.inputType
         val hidden = (type != null && isPassword(type)) ||
             getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        if (hidden) dictator.stop()
+        if (hidden) dictator.stop("Stopped at a password or the lock screen")
 
         val keyboard = keyboardTop()
         val offered = keyboard != null && type != null && takesWords(type) && !earsKeyboard()
@@ -182,9 +182,10 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
         dictator.start()?.let(::tell)
     }
 
-    override fun onChanged() = update()
-
-    override fun onLevel(level: Float) = overlay.level(level)
+    override fun onChanged() {
+        update()
+        overlay.level(dictator.level)
+    }
 
     override fun onDone(text: String?, note: String?) {
         tell(note)

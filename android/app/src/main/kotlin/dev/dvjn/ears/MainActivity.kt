@@ -20,19 +20,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -46,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -126,7 +121,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         // The microphone is only for while this is on the screen. What was said is kept.
-        if (!isChangingConfigurations) dictation.dictator.stop()
+        if (!isChangingConfigurations) dictation.dictator.stop("Stopped when you left this screen")
         super.onStop()
     }
 
@@ -174,10 +169,10 @@ fun DictateScreen(dictation: AppDictation, missing: Missing?, onFix: (Missing) -
                 when (state) {
                     Dictator.State.Idle -> dictation.problem ?: ""
                     Dictator.State.Listening -> "Listening. Tap to stop."
-                    Dictator.State.Working -> "Transcribing…"
+                    Dictator.State.Working -> dictator.hint
                 },
                 Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                color = if (state == Dictator.State.Idle) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
             Box(Modifier.height(20.dp)) { if (state == Dictator.State.Listening) Level({ dictator.level }) }
@@ -220,24 +215,5 @@ private fun CopyButton(text: String) {
         Symbol(R.drawable.ic_copy)
         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
         Text("Copy")
-    }
-}
-
-@Composable
-private fun MicButton(state: Dictator.State, onClick: () -> Unit) {
-    val listening = state == Dictator.State.Listening
-    val working = state == Dictator.State.Working
-    LargeFloatingActionButton(
-        onClick = { if (!working) onClick() },
-        modifier = Modifier.semantics { if (working) disabled() },
-        containerColor = if (listening) MaterialTheme.colorScheme.error else FloatingActionButtonDefaults.containerColor,
-    ) {
-        Box(Modifier.size(FloatingActionButtonDefaults.LargeIconSize), propagateMinConstraints = true) {
-            when {
-                working -> CircularProgressIndicator()
-                listening -> Symbol(R.drawable.ic_stop, "Stop")
-                else -> Symbol(R.drawable.ic_mic, "Dictate")
-            }
-        }
     }
 }

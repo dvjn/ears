@@ -52,4 +52,13 @@ class FieldsTest {
         var reads = 0
         assertTrue(arrived("text") { if (++reads < 3) "" else "text" })
     }
+
+    @Test
+    fun deletesWholeCharacters() {
+        assertEquals(0, lastCharacter(""))
+        assertEquals(1, lastCharacter("ab"))
+        assertEquals(2, lastCharacter("cafe\u0301"))
+        assertEquals(2, lastCharacter("a\uD83D\uDE00"))
+        assertEquals("family", 8, lastCharacter("a\uD83D\uDC69\u200D\uD83D\uDC69\u200D\uD83D\uDC67"))
+    }
 }

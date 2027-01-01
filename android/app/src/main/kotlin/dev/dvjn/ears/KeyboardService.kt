@@ -1,23 +1,60 @@
 package dev.dvjn.ears
 
-import android.graphics.Color
+import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.view.WindowManager
+import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.concurrent.thread
 
 /** The voice keyboard: types what is said while it is open into the field, as one text at the end. */
@@ -26,9 +63,7 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
     private lateinit var prefs: Prefs
     private lateinit var dictator: Dictator
 
-    private var statusView: TextView? = null
-    private var levelView: LevelView? = null
-    private var micButton: Button? = null
+    private val host = ComposeHost()
 
     /** Counts the fields that were selected, so text never goes to another one than it was meant for. */
     private var field = 0
@@ -37,8 +72,13 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
     private var target = 0
 
     /** What to tell the user about the last dictation. */
-    private var status = ""
+    private var status by mutableStateOf("")
     private var copiedAt = 0L
+
+    private var password by mutableStateOf(false)
+
+    /** What Enter does in this field, such as sending; null for a new line. */
+    private var action by mutableStateOf<Int?>(null)
 
     override fun onCreate() {
         super.onCreate()
@@ -46,78 +86,104 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
         dictator = Dictator(this, this)
     }
 
-    @Suppress("DEPRECATION") // Android 15 and later no longer need these, older ones do.
     override fun onCreateInputView(): View {
-        val p = Palette(this)
-        fun key(icon: Int, label: String, onClick: () -> Unit) =
-            iconButton(icon, label, p.raised, p.text, onClick = onClick)
-                .apply { background = pressable(rounded(p.raised, 8), p.text) }
-        val switch = key(R.drawable.ic_keyboard, "Switch keyboard", ::switchKeyboard)
-
-        val status = TailTextView(this, 3).apply {
-            setTextColor(p.dim)
-            textSize = 15f
-            gravity = Gravity.CENTER_HORIZONTAL
-            minLines = 2
-        }
-        val level = LevelView(this, p.rec, p.raised)
-        val mic = Button(this).apply {
-            textSize = 17f
-            isAllCaps = false
-            stateListAnimator = null
-            setOnClickListener { onMic() }
-        }
-        val keys = LinearLayout(this).apply {
-            fun add(view: View, weight: Float) =
-                addView(view, LinearLayout.LayoutParams(0, px(48), weight).apply { setMargins(px(3), 0, px(3), 0) })
-            add(switch, 1f)
-            add(key(R.drawable.ic_space, "Space") { currentInputConnection?.commitText(" ", 1) }, 2f)
-            add(key(R.drawable.ic_backspace, "Delete") { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) }, 1f)
-            add(key(R.drawable.ic_return, "Enter", ::pressEnter), 1f)
-        }
-
-        // The background goes on behind the navigation bar, as Android 15 and later always have it.
-        if (Build.VERSION.SDK_INT >= 30) window.window?.run {
-            setDecorFitsSystemWindows(false)
-            isNavigationBarContrastEnforced = false
-            navigationBarColor = Color.TRANSPARENT
-            attributes = attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            }
-            val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            insetsController?.setSystemBarsAppearance(if (p.dark) 0 else light, light)
-        }
-
-        statusView = status
-        levelView = level
-        micButton = mic
-        render()
-
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(p.surface)
-            setPadding(px(10), px(10), px(10), px(10))
-            addView(status, LinearLayout.LayoutParams(-1, -2))
-            addView(level, LinearLayout.LayoutParams(-1, px(6)).apply { setMargins(px(3), px(8), px(3), px(10)) })
-            addView(mic, LinearLayout.LayoutParams(-1, px(56)).apply { setMargins(px(3), 0, px(3), px(8)) })
-            addView(keys, LinearLayout.LayoutParams(-1, -2))
+        window.window?.run {
+            host.attach(decorView)
+            // The background goes on behind the navigation bar, as Android 15 and later always have it.
             if (Build.VERSION.SDK_INT >= 30) {
-                setOnApplyWindowInsetsListener { v, insets ->
-                    val types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                    val bars = insets.getInsets(types or WindowInsets.Type.tappableElement())
-                    // With gesture navigation Android draws its own buttons to hide and
-                    // switch keyboards down there, and calls that a caption bar. Not
-                    // every version says so, but they are always 48 dp high.
-                    val bottom = if (bars.bottom > 0) maxOf(bars.bottom, px(48)) else 0
-                    switch.visibility =
-                        if (insets.getInsets(WindowInsets.Type.captionBar()).bottom > 0) View.GONE else View.VISIBLE
-                    v.setPadding(px(10) + bars.left, px(10), px(10) + bars.right, px(10) + bottom)
-                    // Insets arrive during a layout, which would miss the new height.
-                    v.post(v::requestLayout)
-                    insets
+                WindowCompat.enableEdgeToEdge(this)
+                WindowCompat.getInsetsController(this, decorView).isAppearanceLightNavigationBars =
+                    !resources.configuration.isNightModeActive
+            }
+        }
+        return ComposeView(this).apply { setContent { EarsTheme { Keyboard() } } }
+    }
+
+    @Composable
+    private fun Keyboard() {
+        val density = LocalDensity.current
+        // With gesture navigation Android draws its own buttons to hide and switch
+        // keyboards down there, and calls that a caption bar. Not every version
+        // says so, but they are always 48 dp high.
+        val buttons = WindowInsets(bottom = if (WindowInsets.navigationBars.getBottom(density) > 0) 48.dp else 0.dp)
+        val edges = WindowInsets.systemBars.union(WindowInsets.displayCutout).union(buttons)
+        val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val idle = dictator.state == Dictator.State.Idle
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(
+                Modifier
+                    .windowInsetsPadding(edges.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TailText(
+                    when {
+                        !idle -> dictator.preview.ifEmpty { dictator.hint }
+                        password -> "Not used in password fields"
+                        else -> status
+                    },
+                    news = idle,
+                    lines = if (landscape) 1 else 3,
+                )
+                Level({ dictator.level }, Modifier.fillMaxWidth())
+                if (!idle) Spacer(Modifier.keepScreenOn())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (WindowInsets.captionBar.getBottom(density) == 0) {
+                                Key(R.drawable.ic_keyboard, "Switch keyboard") { switchKeyboard() }
+                            }
+                            Key(R.drawable.ic_left, "Cursor left", repeats = true) {
+                                move(KeyEvent.KEYCODE_DPAD_LEFT) { getTextBeforeCursor(1, 0) }
+                            }
+                            Key(R.drawable.ic_right, "Cursor right", repeats = true) {
+                                move(KeyEvent.KEYCODE_DPAD_RIGHT) { getTextAfterCursor(1, 0) }
+                            }
+                            Key(R.drawable.ic_backspace, "Delete", repeats = true) { delete() }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Key(R.drawable.ic_space, "Space", weight = 3f) { currentInputConnection?.commitText(" ", 1) }
+                            when (action) {
+                                EditorInfo.IME_ACTION_SEARCH -> Key(R.drawable.ic_search, "Search") { pressEnter() }
+                                EditorInfo.IME_ACTION_SEND -> Key(R.drawable.ic_send, "Send") { pressEnter() }
+                                EditorInfo.IME_ACTION_DONE -> Key(R.drawable.ic_done, "Done") { pressEnter() }
+                                EditorInfo.IME_ACTION_GO -> Key(R.drawable.ic_next, "Go") { pressEnter() }
+                                EditorInfo.IME_ACTION_NEXT -> Key(R.drawable.ic_next, "Next") { pressEnter() }
+                                else -> Key(R.drawable.ic_return, "Enter") { pressEnter() }
+                            }
+                        }
+                    }
+                    MicButton(dictator.state, off = password && idle, onClick = ::onMic)
                 }
             }
         }
+    }
+
+    /** One that [repeats] acts when it is touched, and goes on while it is held. */
+    @Composable
+    private fun RowScope.Key(icon: Int, label: String, weight: Float = 1f, repeats: Boolean = false, act: () -> Unit) {
+        val view = LocalView.current
+        val touches = remember { MutableInteractionSource() }
+        LaunchedEffect(touches) {
+            touches.interactions.collectLatest {
+                if (it !is PressInteraction.Press) return@collectLatest
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (!repeats) return@collectLatest
+                val at = field
+                act()
+                delay(ViewConfiguration.getLongPressTimeout().toLong())
+                while (field == at && isInputViewShown) {
+                    act()
+                    delay(ViewConfiguration.getKeyRepeatDelay().toLong())
+                }
+            }
+        }
+        FilledTonalIconButton(
+            onClick = { if (!repeats) act() },
+            // Screen readers click without a touch.
+            modifier = Modifier.weight(weight).height(48.dp).semantics { onClick { act(); true } },
+            interactionSource = touches,
+        ) { Symbol(icon, label) }
     }
 
     // The extracted-text UI would hide the field in landscape.
@@ -135,24 +201,29 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        password = isPassword(info.inputType)
+        action = (info.imeOptions and EditorInfo.IME_MASK_ACTION).takeUnless {
+            info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0 ||
+                it == EditorInfo.IME_ACTION_NONE || it == EditorInfo.IME_ACTION_UNSPECIFIED
+        }
         if (!restarting && dictator.state == Dictator.State.Idle) {
             // A text may have been copied after the keyboard closed: say so now.
             if (SystemClock.elapsedRealtime() - copiedAt > COPIED_MS) status = ""
             val ready = dictator.micAllowed() && prefs.source() != null
             if (status.isEmpty() && prefs.autoStart && ready && takesWords(info.inputType)) start()
         }
-        render()
     }
 
     /** The user closed the keyboard or went elsewhere: what was said so far is kept. */
     override fun onFinishInputView(finishingInput: Boolean) {
-        dictator.stop()
+        dictator.stop("Stopped when the keyboard closed")
         super.onFinishInputView(finishingInput)
     }
 
     override fun onDestroy() {
         dictator.close()
         super.onDestroy()
+        host.close()
     }
 
     // ---- Dictation ---------------------------------------------------------
@@ -172,41 +243,29 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
     private fun start() {
         target = field
         status = dictator.start() ?: ""
-        render()
     }
 
     // The live preview stays out of the field: Android would leave half a text
     // behind in there when the user goes elsewhere.
-    override fun onChanged() = render()
-
-    override fun onLevel(level: Float) {
-        levelView?.show(level)
-    }
-
     override fun onDone(text: String?, note: String?) {
         val ic = connection()
-        if (text == null) return tell(if (ic == null) "" else note ?: "")
-        if (ic == null) return copy(text, listOfNotNull(note, FIELD_CHANGED).joinToString(". "))
+        status = if (ic == null) "" else note ?: ""
+        if (text == null) return
+        if (ic == null) return copy(text, note, FIELD_CHANGED)
         ic.commitText(spaced(text, ic.getTextBeforeCursor(1, 0)), 1)
-        tell(note ?: "")
         // Reading it back waits for the other app.
         thread(name = "ears-insert") {
             if (arrived(text) { ic.getTextBeforeCursor(text.length, 0) }) return@thread
-            main.post { copy(text, NOT_TAKEN) }
+            main.post { copy(text, note, NOT_TAKEN) }
         }
     }
 
-    private fun copy(text: String, why: String) {
+    private fun copy(text: String, note: String?, why: String) {
         copyText(text)
         copiedAt = SystemClock.elapsedRealtime()
-        tell(why)
+        status = listOfNotNull(note, why).joinToString(". ")
         // Android 13 and later hide this, but show that something was copied.
-        if (!isInputViewShown) Toast.makeText(this, why, Toast.LENGTH_LONG).show()
-    }
-
-    private fun tell(text: String) {
-        status = text
-        render()
+        if (!isInputViewShown) Toast.makeText(this, status, Toast.LENGTH_LONG).show()
     }
 
     /** The field the dictation is for, while it is still the selected one. */
@@ -214,44 +273,25 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
         field == target && !isPassword(currentInputEditorInfo?.inputType ?: 0)
     }
 
-    private fun render() {
-        val mic = micButton ?: return
-        val p = Palette(this)
-        fun show(label: String, color: Int, ink: Int, enabled: Boolean = true) {
-            mic.text = label
-            mic.isEnabled = enabled
-            mic.setTextColor(ink)
-            mic.background = pressable(rounded(color, 12), ink)
-        }
-        mic.keepScreenOn = dictator.state != Dictator.State.Idle
-        statusView?.text = when {
-            dictator.state == Dictator.State.Listening -> dictator.preview.ifEmpty { dictator.hint }
-            dictator.state == Dictator.State.Working -> dictator.preview
-            else -> status
-        }
-        when (dictator.state) {
-            Dictator.State.Listening -> show("Stop", p.rec, p.recInk)
-            Dictator.State.Working -> show("Transcribing…", p.raised, p.dim, enabled = false)
-            Dictator.State.Idle ->
-                if (isPassword(currentInputEditorInfo?.inputType ?: 0)) {
-                    show("Not used in password fields", Color.TRANSPARENT, p.dim, enabled = false)
-                } else {
-                    show("Dictate", p.accent, p.accentInk)
-                }
-        }
-        if (dictator.state != Dictator.State.Listening) levelView?.show(0f)
-    }
-
     // ---- Keys --------------------------------------------------------------
 
     private fun pressEnter() {
-        val info = currentInputEditorInfo
-        val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
-        val plain = info == null ||
-            info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0 ||
-            action == EditorInfo.IME_ACTION_NONE ||
-            action == EditorInfo.IME_ACTION_UNSPECIFIED
-        if (plain) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER) else currentInputConnection?.performEditorAction(action)
+        val action = action
+        if (action == null) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER) else currentInputConnection?.performEditorAction(action)
+    }
+
+    /** Apps delete the selection or a character on this key, but some take an accent or an emoji apart. */
+    private fun delete() {
+        val ic = currentInputConnection ?: return
+        // Passwords aren't read.
+        val length = if (password || !ic.getSelectedText(0).isNullOrEmpty()) 1 else lastCharacter(ic.getTextBeforeCursor(32, 0) ?: "")
+        if (length > 1) ic.deleteSurroundingText(length, 0) else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+    }
+
+    /** At the end of the text this key would leave the field, so look for some [ahead]. */
+    private fun move(key: Int, ahead: InputConnection.() -> CharSequence?) {
+        val ic = currentInputConnection ?: return
+        if (password || !ic.ahead().isNullOrEmpty()) sendDownUpKeyEvents(key)
     }
 
     private fun switchKeyboard() {

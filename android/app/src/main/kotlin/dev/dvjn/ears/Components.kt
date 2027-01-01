@@ -1,13 +1,18 @@
 package dev.dvjn.ears
 
 import android.os.Build
+import android.view.View
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -19,7 +24,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 /** Material 3 as it comes, in the colors of the phone since Android 12. */
 @Composable
@@ -43,9 +59,64 @@ fun Symbol(icon: Int, label: String? = null) = Icon(painterResource(icon), label
 fun Level(level: () -> Float, modifier: Modifier = Modifier) =
     LinearProgressIndicator(level, modifier.clearAndSetSemantics {})
 
-/** Up to three lines, and always the newest words. */
+/** The newest words of [text], in a few lines. Screen readers speak it when it is [news]. */
 @Composable
-fun TailText(text: String, modifier: Modifier = Modifier) {
-    val max = with(LocalDensity.current) { LocalTextStyle.current.lineHeight.toDp() * 3 }
-    Text(text, modifier.heightIn(max = max).verticalScroll(rememberScrollState(), reverseScrolling = true), minLines = 2)
+fun TailText(text: String, news: Boolean, lines: Int = 3) {
+    val style = MaterialTheme.typography.bodyMedium
+    Text(
+        text,
+        Modifier
+            .heightIn(max = with(LocalDensity.current) { style.lineHeight.toDp() * lines })
+            .verticalScroll(rememberScrollState(), reverseScrolling = true)
+            .semantics { if (news) liveRegion = LiveRegionMode.Polite },
+        minLines = minOf(lines, 2),
+        style = style,
+    )
+}
+
+/** Starts and stops a dictation. [off] is where there can't be one. */
+@Composable
+fun MicButton(state: Dictator.State, off: Boolean = false, onClick: () -> Unit) {
+    val listening = state == Dictator.State.Listening
+    val working = state == Dictator.State.Working
+    val colors = MaterialTheme.colorScheme
+    LargeFloatingActionButton(
+        onClick = { if (!working && !off) onClick() },
+        modifier = Modifier.semantics { if (working || off) disabled() },
+        containerColor = when {
+            off -> colors.surfaceContainerHighest
+            listening -> colors.error
+            else -> FloatingActionButtonDefaults.containerColor
+        },
+    ) {
+        Box(Modifier.size(FloatingActionButtonDefaults.LargeIconSize), propagateMinConstraints = true) {
+            when {
+                working -> CircularProgressIndicator(Modifier.semantics { contentDescription = "Transcribing" })
+                listening -> Symbol(R.drawable.ic_stop, "Stop")
+                else -> Symbol(R.drawable.ic_mic, "Dictate")
+            }
+        }
+    }
+}
+
+/** Lets a service show Compose, which looks for what an activity has around it. */
+class ComposeHost : SavedStateRegistryOwner {
+    private val saved = SavedStateRegistryController.create(this)
+    override val lifecycle = LifecycleRegistry(this)
+    override val savedStateRegistry get() = saved.savedStateRegistry
+
+    init {
+        saved.performRestore(null)
+        lifecycle.currentState = Lifecycle.State.RESUMED
+    }
+
+    /** [root] is the topmost view of a window. */
+    fun attach(root: View) {
+        root.setViewTreeLifecycleOwner(this)
+        root.setViewTreeSavedStateRegistryOwner(this)
+    }
+
+    fun close() {
+        lifecycle.currentState = Lifecycle.State.DESTROYED
+    }
 }
