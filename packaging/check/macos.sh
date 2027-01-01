@@ -156,7 +156,7 @@ dictate server
 record "server: requests" info "$(cat "$out/server.log")"
 check "server: copied" sh -c 'pbpaste | grep "Hello from the fake server"'
 sleep 10; shot after-notification
-check "no window after the notification" sh -c "! /tmp/windows $(pid) | grep layer=0"
+check "no dialog after the notification" sh -c "! /tmp/windows $(pid) | grep -v layer=25"
 quit
 
 # --- Typing into another app ---
