@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.captionBar
@@ -113,7 +112,8 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
             Column(
                 Modifier
                     .windowInsetsPadding(edges.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                    .padding(8.dp),
+                    .padding(8.dp)
+                    .then(if (idle) Modifier else Modifier.keepScreenOn()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TailText(
@@ -126,7 +126,6 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
                     lines = if (landscape) 1 else 2,
                 )
                 Level({ dictator.level }, Modifier.fillMaxWidth())
-                if (!idle) Spacer(Modifier.keepScreenOn())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
