@@ -71,9 +71,9 @@ The catalog is [models.toml](models.toml). To change the set, copy it to
 
 ## endpoints
 
-- `GET /health`: service name, version, default and loaded model (no auth)
+- `GET /health`: `service`, `version`, `default` and `loaded` model (no auth)
 - `GET /v1/models`: the catalog; each entry has `ears.kind` (`general` or
-  `cleanup`) and a description
+  `cleanup`) and `ears.description`
 - `POST /v1/chat/completions`: OpenAI-compatible, non-streaming. Besides
   plain `messages`, a request can send
   `"ears": {"transcript", "instructions", "context"}` and the server builds

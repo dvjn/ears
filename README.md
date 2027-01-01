@@ -13,7 +13,7 @@ server at all.
 - optional clean-up by a language model: spelling, punctuation, filler
   words, mis-heard names, optionally using text read from your screen as
   context
-- separate providers for transcription and clean-up
+- separate servers for transcription and clean-up
 - local history of past transcriptions
 
 ## how it fits together
@@ -85,7 +85,7 @@ pipewire desktops); on plain alsa it records from the system default.
 <details>
 <summary><b>debian, ubuntu, fedora and other linux</b></summary>
 
-install the `.deb` or `.rpm`, or run the `.AppImage`.
+install the `.deb` or `.rpm`, or run the `.AppImage` (all x86_64).
 
 the deb and rpm packages include a systemd user unit to start ears with your
 session:
@@ -97,7 +97,7 @@ systemctl --user enable --now ears
 with the AppImage, add it to your desktop's autostart instead.
 
 for a hotkey, bind `ears toggle` in your desktop's or compositor's keyboard
-shortcuts.
+shortcuts. with the AppImage, use its full path in place of `ears`.
 
 to pick a microphone by name, ears needs pulseaudio (pipewire-pulse on
 pipewire desktops); on plain alsa it records from the system default.
@@ -112,9 +112,9 @@ isn't notarized, so the first launch is blocked; allow it under system
 settings → privacy & security → open anyway.
 
 - allow ears when it asks for the microphone.
-- for **auto type**, also allow it under system settings → privacy &
+- for **type at the cursor**, also allow it under system settings → privacy &
   security → accessibility.
-- for **use screenshot**, macos asks for the screen recording permission.
+- for **read the screen**, macos asks for the screen recording permission.
 
 for a hotkey, create a shortcut in the shortcuts app with a "run shell
 script" action running `/Applications/ears.app/Contents/MacOS/ears toggle`,
@@ -130,49 +130,55 @@ to start ears at login, add it under system settings → general → login items
 install the `.msi` or the `-setup.exe`. the installer isn't signed, so
 smartscreen may warn; choose more info → run anyway.
 
-ears can't type into apps running as administrator; with **auto copy** on,
-the result is still on the clipboard.
+ears can't type into apps running as administrator; with **copy to
+clipboard** on, the result is still on the clipboard.
 
 for a hotkey, create a desktop shortcut to `ears.exe toggle` and set a
 shortcut key in its properties. `ears.exe` is in `%LOCALAPPDATA%\ears`
 (setup installer) or `C:\Program Files\ears` (msi).
 
-to start ears at login, add it under settings → apps → startup, or put a
-shortcut in the startup folder (`shell:startup`).
+to start ears at login, put a shortcut to `ears.exe` in the startup folder
+(`shell:startup`).
 
 </details>
 
 start ears. it has no window at first, only a tray icon.
 
-### 2. choose a transcription provider
+### 2. choose where speech is transcribed
+
+choose settings in the tray menu to open the window, then settings →
+transcription. it lists your servers and **this device**; the one you select
+is the one ears uses.
 
 - **your own server**: [install ears-stt](#the-servers) on a linux gpu
-  machine.
-- **a hosted api**: have its base url and api key ready.
-- **this device**: nothing to prepare. choose **this device** in the
-  transcription settings; the model (35 mb) downloads the first time, and
+  machine. if that is this machine, **this computer** in the list is already
+  set up for it. if not, choose **+ add server**.
+- **a hosted api**: choose **+ add server**.
+- **this device**: select it. the model (35 mb) downloads the first time, and
   dictation works offline after that.
 
-for a server, choose settings in the tray menu. in the settings tab, the first
-**provider** is for transcription:
+what to enter for a server:
 
-| | provider | base url | api key |
-|---|---|---|---|
-| ears-stt on this machine | ears-stt | `http://localhost:13278/v1` (the default) | none |
-| ears-stt on another machine | ears-stt | `http://<host>:13278/v1` | the server's `EARS_STT_API_KEY` ([setup](#serving-other-machines)) |
-| a hosted api | openai-compatible | the api's base url (preset: `https://api.openai.com/v1`) | your key |
+| | server url | api key |
+|---|---|---|
+| ears-stt on this machine | `http://localhost:13278/v1` (the default) | none |
+| ears-stt on another machine | `http://<host>:13278/v1` | the server's `EARS_STT_API_KEY` ([setup](#serving-other-machines)) |
+| a hosted api | the api's url, like `https://api.openai.com/v1` | your key (can't be empty) |
 
-then pick a **model**; the ↻ button fetches the list from the provider.
+the line under the fields says if ears can connect; the ↻ button checks
+again. once it's connected, pick a **model** and a **language**.
 
 ### 3. dictate
 
 click the tray icon, or choose start recording from its menu. speak. the
 live preview shows your words as they are recognised. the recording ends
-when you click again, after 3 seconds of silence, or after 2 minutes; the
-**stop on silence** and **max duration** settings change both limits.
+when you click again, after 3 seconds of silence, or after 2 minutes; **stop
+after silence** and **longest recording** under settings → recording change
+both limits.
 
 the text is copied to the clipboard and shown in a notification. to have it
-typed at the cursor instead of pasting it yourself, turn on **auto type**.
+typed at the cursor instead of pasting it yourself, turn on **type at the
+cursor** under settings → output.
 
 with a hotkey bound, `ears toggle` does the same as clicking the tray icon:
 it starts a recording, or stops the one that is running.
@@ -233,36 +239,43 @@ app that connects to it.
    the `EARS_LLM_` names), set the address and the key:
 
    ```sh
-   EARS_STT_HOST=0.0.0.0          # or a lan or tailscale address
+   # every address; a lan or tailscale address works too
+   EARS_STT_HOST=0.0.0.0
    EARS_STT_API_KEY=<the key>
    ```
 
 3. restart them: `systemctl --user restart ears-stt ears-llm`.
-4. in each app's settings, use `http://<server>:13278/v1` (or `:13279/v1`
-   for ears-llm) as the base url and paste the same key as its api key.
+4. in each app, choose **+ add server** under settings → transcription, with
+   `http://<server>:13278/v1` as the server url and the same key as its api
+   key. do the same under settings → clean-up for ears-llm, with `:13279/v1`.
 
 ## clean-up and screen context
 
-post-processing is off by default. to turn it on, pick a second **provider**
-under post-processing in the settings tab: ears-llm (port 13279) or an
-openai-compatible api, set up like the transcription provider. the finished
-transcript then goes to a language model before it is copied or typed.
+clean-up is off by default. to turn it on, switch on **clean up transcripts**
+under settings → clean-up and select a server. **this computer** is ears-llm
+on this machine (`http://localhost:13279/v1`); for ears-llm elsewhere or an
+openai-compatible api, choose **+ add server**, as for transcription. the
+finished transcript then goes to a language model before it is copied or
+typed.
 
-general models follow the **system prompt**, which you can edit. models
-trained only to fix dictation (like `speakoflow-mini`) use their own prompt.
+general models follow the **instructions**, which you can edit. models trained
+only to fix dictation (like `speakoflow-mini`) use their own prompt and no
+screen text.
 
-**use screenshot** captures the screen and reads its text with local ocr, so
+**read the screen** takes a screenshot and reads its text with local ocr, so
 on-screen jargon and names are spelled correctly. this sends text read from
-your screen to the post-processing provider.
+your screen to the clean-up server.
 
-- **linux**: grim on wlroots compositors, the desktop's screenshot portal
-  elsewhere. the **screen capture** setting picks between them.
+- **linux**: grim if it is installed (for wlroots compositors), otherwise the
+  desktop's screenshot portal. the **capture method** setting picks between
+  them.
 - **macos**: the primary monitor. macos asks for the screen recording
   permission.
 - **windows**: the primary monitor.
 
-the **screen capture** setting does nothing outside linux. if any step of
-the clean-up fails, ears falls back to the raw transcript.
+the **capture method** setting does nothing outside linux. if the screen
+can't be read, clean-up goes on without it; if clean-up fails, ears falls back
+to the raw transcript.
 
 ## develop
 
@@ -270,9 +283,10 @@ the app (`app/`) is a [gpui](https://www.gpui.rs) front end over its backend
 crate (`core/`). on linux, install the headers it builds against (debian and
 ubuntu: `libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev
 libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev`); at runtime it needs a
-vulkan driver. then:
+vulkan driver. the icons are in git lfs. then:
 
 ```sh
+git lfs pull                       # icons
 mise install                       # rust, cmake
 EARS_SHOW=1 cargo run -p ears      # opens the main window at start
 cargo test -p ears -p ears-core    # the app and its backend

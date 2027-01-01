@@ -46,14 +46,15 @@ Settings are environment variables in `~/.config/ears-stt/env`, described in
   secret of your choice (`openssl rand -hex 32`); the apps send the same key.
   The server refuses to listen on a non-loopback address without one.
 - `EARS_STT_MODEL` is the model loaded at startup (default
-  `whisper-medium.en`). A request may name any id from `GET /v1/models`.
+  `whisper-medium.en`). A request may name any id from `GET /v1/models`;
+  `whisper-1` or no model means this one.
 - Models are downloaded from Hugging Face on first use, so the first start
   takes a while. They are stored in `$XDG_DATA_HOME/ears-stt/models`
   (default `~/.local/share/ears-stt/models`).
 
 ## endpoints
 
-- `GET /health`: service name, version, default model, streaming support
+- `GET /health`: `service`, `version`, `model` (the default) and `streaming`
   (no auth)
 - `GET /v1/models`
 - `POST /v1/audio/transcriptions`: OpenAI-compatible multipart upload with
@@ -63,7 +64,8 @@ Settings are environment variables in `~/.config/ears-stt/env`, described in
 - `WS /v1/audio/transcriptions/stream`: live transcription. Send 16 kHz mono
   s16le pcm as binary frames and `{"type":"close"}` to finish; receive
   `{"type":"partial"|"commit","text":...}` as text firms up and finally
-  `{"type":"final"}`. Query params `model` and `language`; auth with an
+  `{"type":"final"}`, or `{"type":"error","message":...}` if the model can't be
+  used. Query params `model` and `language`; auth with an
   `Authorization: Bearer` header or `?api_key=`.
 
 ## develop
