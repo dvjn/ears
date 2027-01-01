@@ -8,6 +8,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(target_os = "linux")]
+mod fonts;
 mod host;
 mod single;
 mod tray;
@@ -99,6 +101,8 @@ fn main() {
     app.with_assets(ui::Assets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
+            #[cfg(target_os = "linux")]
+            fonts::ensure(cx);
             gpui_kit::init(cx);
             gpui_kit::component::Theme::update(cx, |t| {
                 t.radius = px(6.);

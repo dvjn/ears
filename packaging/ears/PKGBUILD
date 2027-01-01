@@ -7,9 +7,9 @@ arch=('x86_64')
 url="https://github.com/dvjn/ears"
 license=('MIT')
 # What `ldd` lists, plus the Vulkan loader, a Vulkan driver and Wayland,
-# which the app opens at runtime.
+# which the app opens at runtime, the certificates https needs, and a font.
 depends=('alsa-lib' 'libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'vulkan-icd-loader'
-         'vulkan-driver' 'wayland')
+         'vulkan-driver' 'wayland' 'ca-certificates' 'ttf-font')
 optdepends=(
     'pipewire-pulse: pick a microphone by name (or a PulseAudio server)'
     'grim: screen text as context on wlroots compositors'

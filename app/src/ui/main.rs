@@ -264,7 +264,13 @@ pub fn show_main(cx: &mut App) {
             e.main_opening = false;
             match res {
                 Ok((handle, _)) => e.main_window = Some(handle),
-                Err(err) => eprintln!("main window: {err:#}"),
+                Err(err) => {
+                    eprintln!("main window: {err:#}");
+                    crate::host::notify(
+                        "ears can't open its window",
+                        "It needs a Vulkan or OpenGL driver.",
+                    );
+                }
             }
         });
     })

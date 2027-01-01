@@ -192,7 +192,7 @@ async fn ensure_model(dir: &Path, name: &str, url: &str) -> Result<PathBuf> {
 fn download_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        crate::http::client_builder()
             .timeout(Duration::from_secs(120))
             .build()
             .expect("failed to build download client")

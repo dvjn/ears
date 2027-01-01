@@ -8,11 +8,43 @@ use std::time::Duration;
 pub fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        client_builder()
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build reqwest client")
     })
+}
+
+/// What every client starts from. Without CA certificates reqwest builds no
+/// client at all; one that trusts nobody still reaches http:// servers.
+pub fn client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    if no_certificates() {
+        builder.tls_certs_only([])
+    } else {
+        builder
+    }
+}
+
+fn no_certificates() -> bool {
+    static NONE: OnceLock<bool> = OnceLock::new();
+    *NONE.get_or_init(|| {
+        let built = reqwest::Client::builder().build();
+        if let Err(e) = &built {
+            eprintln!("[http] only http:// works: {e:?}");
+        }
+        built.is_err()
+    })
+}
+
+/// Say why an https:// URL can't be reached when the system has no CA
+/// certificates.
+pub fn require_certificates(url: &str) -> std::result::Result<(), String> {
+    let https = reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https");
+    if https && no_certificates() {
+        return Err("Install ca-certificates for https, restart ears".to_string());
+    }
+    Ok(())
 }
 
 /// Validate a provider base URL before the stored bearer key is ever attached
@@ -103,6 +135,14 @@ pub(crate) mod test_server {
 #[cfg(test)]
 mod tests {
     use super::validate_base_url;
+
+    #[test]
+    fn a_client_builds_without_certificates() {
+        assert!(reqwest::Client::builder()
+            .tls_certs_only([])
+            .build()
+            .is_ok());
+    }
 
     #[test]
     fn base_urls() {

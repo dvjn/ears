@@ -7,7 +7,7 @@ arch=('x86_64')
 url="https://github.com/dvjn/ears"
 license=('MIT')
 # whisper.cpp and ggml are built in statically; the GPU is used through Vulkan.
-depends=('vulkan-icd-loader' 'ffmpeg' 'gcc-libs' 'glibc')
+depends=('vulkan-icd-loader' 'ffmpeg' 'gcc-libs' 'glibc' 'ca-certificates')
 optdepends=(
     'nvidia-utils: Vulkan driver for NVIDIA GPUs'
     'vulkan-radeon: Vulkan driver for AMD GPUs'

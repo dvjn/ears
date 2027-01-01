@@ -74,6 +74,9 @@ start ears with your session:
 systemctl --user enable --now ears
 ```
 
+if it says "dependency failed", your compositor doesn't run as a systemd
+session: start `ears` from its autostart instead.
+
 for a hotkey, bind `ears toggle` in your desktop's or compositor's keyboard
 shortcuts.
 
@@ -93,6 +96,9 @@ session:
 ```sh
 systemctl --user enable --now ears
 ```
+
+if it says "dependency failed", your compositor doesn't run as a systemd
+session: start `ears` from its autostart instead.
 
 with the AppImage, add it to your desktop's autostart instead.
 
@@ -283,7 +289,7 @@ the app (`app/`) is a [gpui](https://www.gpui.rs) front end over its backend
 crate (`core/`). on linux, install the headers it builds against (debian and
 ubuntu: `libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev
 libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev`); at runtime it needs a
-vulkan driver. the icons are in git lfs. then:
+vulkan or opengl driver. the icons are in git lfs. then:
 
 ```sh
 git lfs pull                       # icons

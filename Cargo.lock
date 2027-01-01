@@ -2000,6 +2000,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "ears-core",
+ "fontdb 0.23.0",
  "gpui-kit",
  "interprocess",
  "ksni",
@@ -2008,6 +2009,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tray-icon",
+ "ttf-parser",
 ]
 
 [[package]]
