@@ -610,6 +610,7 @@ fn notification(text: &str, copied: bool) -> (&'static str, String) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::mpsc;
 
     /// Records everything the engine does through its seams, in order.
     #[derive(Default)]
@@ -767,19 +768,29 @@ mod tests {
         }
     }
 
-    /// A store where the first save takes a while.
-    #[derive(Default)]
-    struct SlowStore(Mutex<Vec<serde_json::Value>>);
+    /// A store whose first save (auto type off) is overtaken by the second, if
+    /// the engine lets that one start.
+    struct SlowStore {
+        saved: Mutex<Vec<serde_json::Value>>,
+        first_started: mpsc::Sender<()>,
+        second_done: (mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>),
+    }
 
     impl Store for SlowStore {
         fn get(&self, _key: &str) -> Option<serde_json::Value> {
             None
         }
         fn save_settings(&self, settings: serde_json::Value) {
-            if settings["auto_type"] == false {
-                std::thread::sleep(Duration::from_millis(300));
+            let second = settings["auto_type"] == true;
+            if !second {
+                self.first_started.send(()).unwrap();
+                let second_done = self.second_done.1.lock().unwrap();
+                let _ = second_done.recv_timeout(Duration::from_secs(1));
             }
-            self.0.lock().unwrap().push(settings);
+            self.saved.lock().unwrap().push(settings);
+            if second {
+                let _ = self.second_done.0.send(());
+            }
         }
         fn data_dir(&self) -> Option<PathBuf> {
             None
@@ -788,20 +799,54 @@ mod tests {
 
     #[test]
     fn the_last_save_wins() {
+        let (first_started, started) = mpsc::channel();
+        let (done, second_done) = mpsc::channel();
+        let store = Arc::new(SlowStore {
+            saved: Mutex::default(),
+            first_started,
+            second_done: (done, Mutex::new(second_done)),
+        });
         let fake = Arc::new(Fake::default());
-        let store = Arc::new(SlowStore::default());
         let engine = Engine::new(fake.clone(), fake, store.clone());
         std::thread::scope(|s| {
             s.spawn(|| engine.save_settings(Settings::default()).unwrap());
-            std::thread::sleep(Duration::from_millis(100));
+            started.recv().unwrap();
             let last = Settings {
                 auto_type: true,
                 ..Settings::default()
             };
             engine.save_settings(last).unwrap();
         });
-        assert_eq!(store.0.lock().unwrap().last().unwrap()["auto_type"], true);
+        let saved = store.saved.lock().unwrap();
+        assert_eq!(saved.last().unwrap()["auto_type"], true);
         assert!(engine.settings().auto_type);
+    }
+
+    #[test]
+    fn clearing_the_history_leaves_no_copies() {
+        let dir = std::env::temp_dir().join(format!("ears-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two that can't be read, one after the other.
+        for broken in [r#"["private"#, r#"["also private"#] {
+            std::fs::write(dir.join("history.json"), broken).unwrap();
+            assert_eq!(history::load(&dir), None);
+        }
+        std::fs::write(dir.join("settings.json.bad"), "{").unwrap();
+        let (engine, _) = engine(Fake {
+            dir: Some(dir.clone()),
+            ..Fake::default()
+        });
+        engine.load();
+        engine.clear_history();
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["history.json", "settings.json.bad"]);
+        assert_eq!(history::load(&dir), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

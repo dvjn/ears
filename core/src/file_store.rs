@@ -147,28 +147,74 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_file_is_kept_aside() {
+    fn unreadable_files_are_kept_aside() {
         let dir = temp_dir("store-bad");
         std::fs::create_dir_all(&dir).unwrap();
-        let broken = r#"{"settings": {"stt_servers": [{"api_key": "secret"},]}}"#;
-        std::fs::write(dir.join(FILE), broken).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let private = std::fs::Permissions::from_mode(0o600);
-            std::fs::set_permissions(dir.join(FILE), private).unwrap();
+        let broken = [
+            r#"{"settings": {"stt_servers": [{"api_key": "one"},]}}"#,
+            r#"["two"]"#,
+            r#"{"settings": "three"}"#,
+        ];
+        for broken in broken {
+            std::fs::write(dir.join(FILE), broken).unwrap();
+            let store = FileStore::in_dir(Some(dir.clone()));
+            assert_eq!(store.get("settings"), None);
+            store.save_settings(json!({ "auto_copy": false }));
+            assert!(FileStore::in_dir(Some(dir.clone()))
+                .get("settings")
+                .is_some());
         }
+        for (name, broken) in ["bad", "bad.2", "bad.3"].iter().zip(broken) {
+            let kept = std::fs::read_to_string(dir.join(format!("{FILE}.{name}")));
+            assert_eq!(kept.unwrap(), broken);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_kept_aside_is_not_replaced() {
+        let dir = temp_dir("store-stuck");
+        // Directories in place of every copy, so nothing can be renamed there.
+        for name in ["bad", "bad.2", "bad.3", "bad.4", "bad.5"] {
+            std::fs::create_dir_all(dir.join(format!("{FILE}.{name}"))).unwrap();
+        }
+        std::fs::write(dir.join(FILE), "{broken").unwrap();
         let store = FileStore::in_dir(Some(dir.clone()));
-        assert_eq!(store.get("settings"), None);
         store.save_settings(json!({ "auto_copy": false }));
-        let kept = dir.join("settings.json.bad");
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), broken);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&kept).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "it holds API keys");
-        }
+        assert_eq!(store.get("settings"), Some(json!({ "auto_copy": false })));
+        let read = || std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(read(), "{broken");
+        // Once it can, saving works again.
+        std::fs::remove_dir(dir.join(format!("{FILE}.bad"))).unwrap();
+        store.save_settings(json!({ "auto_copy": true }));
+        assert!(read().contains("auto_copy"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("store-private");
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |name: &str, data: &str| {
+            std::fs::write(dir.join(name), data).unwrap();
+            let everyone = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(dir.join(name), everyone).unwrap();
+        };
+        let mode = |name: &str| {
+            let meta = std::fs::metadata(dir.join(name)).unwrap();
+            meta.permissions().mode() & 0o777
+        };
+        open(FILE, "{broken");
+        open("settings.json.tmp", "left by a crash");
+        let store = FileStore::in_dir(Some(dir.clone()));
+        store.save_settings(json!({}));
+        assert_eq!(mode("settings.json.bad"), 0o600);
+        assert_eq!(mode(FILE), 0o600, "a new file");
+        open(FILE, "{}");
+        store.save_settings(json!({}));
+        assert_eq!(mode(FILE), 0o600, "over an older one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
