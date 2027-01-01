@@ -155,25 +155,24 @@ mod tests {
     fn saves_at_the_same_time_keep_the_file_whole() {
         let dir = temp_dir("store-race");
         let store = FileStore::in_dir(Some(dir.clone()));
-        store.save_settings(json!({}));
-        std::thread::scope(|s| {
-            let writers: Vec<_> = (1..=4)
-                .map(|n| {
-                    let store = &store;
+        // A short and a long file, or one could end in the other's tail.
+        let sizes = [10, 300_000];
+        for round in 0..1000 {
+            let start = std::sync::Barrier::new(sizes.len());
+            std::thread::scope(|s| {
+                for size in sizes {
+                    let (store, start) = (&store, &start);
                     s.spawn(move || {
-                        for _ in 0..50 {
-                            store.save_settings(json!("x".repeat(n * 50_000)));
-                        }
-                    })
-                })
-                .collect();
-            while !writers.iter().all(|w| w.is_finished()) {
-                if let Ok(data) = std::fs::read(dir.join(FILE)) {
-                    let parsed = serde_json::from_slice::<serde_json::Value>(&data);
-                    assert!(parsed.is_ok(), "{} broken bytes", data.len());
+                        let settings = json!("x".repeat(size));
+                        start.wait();
+                        store.save_settings(settings);
+                    });
                 }
-            }
-        });
+            });
+            let data = std::fs::read(dir.join(FILE)).unwrap();
+            let parsed = serde_json::from_slice::<serde_json::Value>(&data);
+            assert!(parsed.is_ok(), "broken after round {round}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
