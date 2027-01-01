@@ -61,6 +61,24 @@ fn main() {
         return;
     }
 
+    // Tray clicks and later launches (`ears`, `ears toggle`) share one channel
+    // into the main thread. Listen before anything slow: a launch that finds
+    // nobody listening becomes a second ears. Commands wait in the channel.
+    let (tray_tx, tray_rx) = async_channel::unbounded::<TrayMsg>();
+    let launches = tray_tx.clone();
+    if let Err(err) = single::listen(move |command| {
+        let _ = launches.try_send(match command {
+            Command::Toggle => TrayMsg::Toggle,
+            Command::Show => TrayMsg::Show,
+        });
+    }) {
+        // Another launch may have got there first.
+        if single::forward(command) {
+            return;
+        }
+        eprintln!("single instance: {err}");
+    }
+
     let runtime = RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -86,19 +104,8 @@ fn main() {
             });
             let state = Ears::init(engine, runtime.handle().clone(), host.clipboard(), cx);
 
-            // Tray clicks and later launches (`ears`, `ears toggle`) share one
-            // channel into the main thread.
-            let (tray_tx, tray_rx) = async_channel::unbounded::<TrayMsg>();
-            let tray = Tray::spawn(tray_tx.clone());
+            let tray = Tray::spawn(tray_tx);
             state.update(cx, |e, _| e.tray = tray);
-            if let Err(err) = single::listen(move |command| {
-                let _ = tray_tx.try_send(match command {
-                    Command::Toggle => TrayMsg::Toggle,
-                    Command::Show => TrayMsg::Show,
-                });
-            }) {
-                eprintln!("single instance: {err}");
-            }
             cx.spawn(async move |cx| {
                 while let Ok(msg) = tray_rx.recv().await {
                     cx.update(|cx| on_tray(msg, cx));
