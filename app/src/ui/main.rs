@@ -86,31 +86,34 @@ impl MainView {
                     .gap(px(7.))
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .relative()
-                            .size(px(18.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                svg()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .path("ears/brand.svg")
-                                    .size(px(18.))
-                                    .text_color(p.accent),
-                            )
-                            .child(
-                                div()
-                                    .size(px(if recording { 6. } else { 3. }))
-                                    .rounded_full()
-                                    .bg(if recording { p.rec } else { p.accent }),
-                            ),
-                    )
-                    .child("ears"),
+                    // macOS draws its window buttons here.
+                    .when(!cfg!(target_os = "macos"), |d| {
+                        d.child(
+                            div()
+                                .relative()
+                                .size(px(18.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .path("ears/brand.svg")
+                                        .size(px(18.))
+                                        .text_color(p.accent),
+                                )
+                                .child(
+                                    div()
+                                        .size(px(if recording { 6. } else { 3. }))
+                                        .rounded_full()
+                                        .bg(if recording { p.rec } else { p.accent }),
+                                ),
+                        )
+                        .child("ears")
+                    }),
             )
             .child(div().flex_1())
             .child(
@@ -244,7 +247,8 @@ pub fn show_main(cx: &mut App) {
         titlebar: Some(TitlebarOptions {
             title: Some("ears".into()),
             appears_transparent: true,
-            ..Default::default()
+            // Centred in the 44 px title bar.
+            traffic_light_position: Some(point(px(14.), px(15.))),
         }),
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(ears_core::APP_ID.into()),

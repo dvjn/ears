@@ -28,7 +28,9 @@ impl Overlay {
 fn options(kind: WindowKind, bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
+        // On macOS a title bar, even a transparent one, brings the close,
+        // minimize and zoom buttons.
+        titlebar: (!cfg!(target_os = "macos")).then(|| TitlebarOptions {
             title: Some("ears - live".into()),
             appears_transparent: true,
             ..Default::default()
@@ -419,4 +421,13 @@ fn waveform(e: &Ears, busy: bool, p: &Palette) -> Div {
                     .bg(color)
             })),
     )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn no_window_buttons_on_macos() {
+        let options = super::options(gpui_kit::WindowKind::PopUp, Default::default());
+        assert!(options.titlebar.is_none());
+    }
 }
