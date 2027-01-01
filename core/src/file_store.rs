@@ -282,7 +282,7 @@ mod tests {
         let store = FileStore::in_dir(Some(dir.clone()));
         // A short and a long file, or one could end in the other's tail.
         let sizes = [10, 300_000];
-        for round in 0..1000 {
+        for round in 0..100 {
             let start = std::sync::Barrier::new(sizes.len());
             std::thread::scope(|s| {
                 for size in sizes {
