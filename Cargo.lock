@@ -1995,7 +1995,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ears"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "arboard",
  "async-channel",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "ears-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "ashpd 0.14.3",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "ears-llm"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "ears-stt"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "axum",
