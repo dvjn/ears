@@ -16,8 +16,8 @@ env:
   MISE_VERSION: 2026.12.23
 
 jobs:
-  # Linux also runs the lints: clippy compiles everything cargo check does, so a
-  # separate lint job would only repeat the install and the build.
+  # Every platform runs the tests; Linux also runs the lints, as a separate lint
+  # job would only repeat the install and the build.
   build:
     strategy:
       fail-fast: false
@@ -67,12 +67,7 @@ jobs:
         run: cargo clippy -p ears -p ears-core --all-targets -- -D warnings
 
       - name: test
-        if: matrix.platform == 'ubuntu-22.04'
         run: cargo test -p ears -p ears-core
-
-      - name: cargo check
-        if: matrix.platform != 'ubuntu-22.04'
-        run: cargo check -p ears -p ears-core --all-targets
 
   servers:
     # The servers build whisper.cpp and llama.cpp from the submodules in
