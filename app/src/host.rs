@@ -106,10 +106,30 @@ impl Clipboard {
 pub fn notify(title: &str, body: &str) {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        claim_notifications();
         let _ = notify_rust::Notification::new()
             .appname("ears")
             .summary(&title)
             .body(&body)
             .show();
     });
+}
+
+/// Send notifications as ears. Until an app is named, the first one looks for
+/// an app called "use_default", and macOS asks the user where that is.
+#[cfg(target_os = "macos")]
+fn claim_notifications() {
+    // Only the first call counts; later ones report that the name is set.
+    let _ = notify_rust::set_application(ears_core::APP_ID);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn notifications_have_an_app() {
+        super::claim_notifications();
+        let err = notify_rust::set_application("use_default").unwrap_err();
+        assert!(format!("{err:?}").contains("AlreadySet"), "{err:?}");
+    }
 }
