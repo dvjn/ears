@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -121,21 +122,37 @@ fn a_command_reaches_the_running_ears() {
     panic!("no dictation was started: {seen:?}");
 }
 
+/// Start several at once, and check that all but one hand over and exit.
+fn race(user: &User, launches: usize) {
+    let (_listener, display) = stuck_display();
+    let mut ears: Vec<_> = (0..launches)
+        .map(|_| Running(user.ears(Some(&display)).spawn().unwrap()))
+        .collect();
+    let mut left = || {
+        ears.iter_mut()
+            .filter_map(|e| (!e.exited()).then_some(()))
+            .count()
+    };
+    until(|| left() <= 1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(left(), 1, "of {launches} launches");
+}
+
 #[test]
 fn launches_at_the_same_moment_leave_one() {
-    let (_listener, display) = stuck_display();
     for round in 0..10 {
-        let user = User::new(&format!("same-{round}"));
-        let mut both = [(); 2].map(|_| Running(user.ears(Some(&display)).spawn().unwrap()));
-        assert!(
-            until(|| both.iter_mut().any(|ears| ears.exited())),
-            "both kept running in round {round}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-        let left = both
-            .iter_mut()
-            .filter_map(|e| (!e.exited()).then_some(()))
-            .count();
-        assert_eq!(left, 1, "round {round}");
+        race(&User::new(&format!("same-{round}")), 2);
+    }
+}
+
+/// Every run leaves its socket behind, so this is the usual case.
+#[test]
+fn launches_over_an_old_socket_leave_one() {
+    for round in 0..10 {
+        let user = User::new(&format!("old-{round}"));
+        let socket = user.0.join(format!("{}.sock", ears_core::APP_ID));
+        drop(UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        race(&user, 6);
     }
 }
