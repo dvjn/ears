@@ -176,6 +176,73 @@ Record 'toggle with no microphone' 'info' "$(Log) / windows: $(Windows)"
 Shot 'no-microphone'
 Quit
 
+# --- Unreadable files are kept aside ---
+foreach ($broken in '{"settings": {"stt_servers": [{"api_key": "one"},]}}', '{"settings": "two"}') {
+    Set-Content $settings $broken
+    Set-Content $historyFile '["a","b'
+    Launch; Quit
+}
+Check 'broken settings: first copy' { Select-String -Path "$settings.bad" -Pattern 'one' }
+Check 'broken settings: second copy' { Select-String -Path "$settings.bad.2" -Pattern 'two' }
+Check 'broken history: first copy' { Select-String -Path "$historyFile.bad" -Pattern '"a","b' -SimpleMatch }
+Check 'broken history: second copy' { Select-String -Path "$historyFile.bad.2" -Pattern '"a","b' -SimpleMatch }
+Check 'broken settings: defaults written' { (Get-Content $settings -Raw | ConvertFrom-Json).settings.stt_servers[0].url }
+
+# --- One instance ---
+# Start-Process takes longer than a launch needs to find the pipe missing, so
+# threads start them together. A killed ears leaves no pipe behind.
+Add-Type @'
+using System; using System.Collections.Concurrent; using System.Diagnostics; using System.Linq; using System.Threading;
+public static class Burst {
+  public static ConcurrentQueue<string> Log = new ConcurrentQueue<string>();
+  // Returns the milliseconds between the first and the last start.
+  public static double Start(string exe, int many) {
+    Log.Clear();
+    var all = new Process[many]; var gate = new Barrier(many);
+    var threads = Enumerable.Range(0, many).Select(i => new Thread(() => {
+      var p = all[i] = new Process { StartInfo = new ProcessStartInfo(exe) { UseShellExecute = false, RedirectStandardError = true } };
+      p.ErrorDataReceived += (_, e) => { if (e.Data != null) Log.Enqueue(p.Id + ": " + e.Data); };
+      gate.SignalAndWait(); p.Start(); p.BeginErrorReadLine();
+    })).ToArray();
+    foreach (var t in threads) t.Start();
+    foreach (var t in threads) t.Join();
+    var starts = all.Select(p => p.StartTime).ToArray();
+    return (starts.Max() - starts.Min()).TotalMilliseconds;
+  }
+}
+'@
+function Burst($many, $rounds) {
+    $counts = @(); $apart = @(); $bad = 0
+    foreach ($round in 1..$rounds) {
+        $apart += [Math]::Round([Burst]::Start($exe, $many))
+        Start-Sleep 7
+        $left = @(Ears)
+        $counts += $left.Count
+        if ($left.Count -ne 1) {
+            $bad++
+            Write-Host "round ${round}: $($left.Count) left"
+            $left | ForEach-Object { Write-Host "$($_.Id) started $($_.StartTime.ToString('HH:mm:ss.fff'))" }
+            [Burst]::Log | Out-Host
+        }
+        Quit
+    }
+    Record "$many launches at once: left per round" 'info' "$counts"
+    Record "$many launches at once: milliseconds from first to last" 'info' "$apart"
+    Record "$many launches at once: one left" $(if ($bad) { 'FAIL' } else { 'ok' }) "$bad of $rounds rounds failed"
+}
+Burst 2 20
+Burst 6 10
+Start-Process $exe -RedirectStandardError "$Out\starting.log"; Start-Sleep -Milliseconds 100
+Start-Process $exe toggle -Wait
+Start-Sleep 6
+Check 'toggle while starting: one instance' { @(Ears).Count -eq 1 }
+Check 'toggle while starting: records' { Select-String -Path "$Out\starting.log" -Pattern 'microphone' }
+# A burst at an ears that already runs.
+1..8 | ForEach-Object { Start-Process $exe }
+Start-Sleep 5
+Check 'eight launches at a running ears leave one' { if (@(Ears).Count -eq 1) { 'one' } else { throw "$(@(Ears).Count) left" } }
+Quit
+
 # --- Dictation through a virtual microphone ---
 $cable = "$env:TEMP\vbcable"
 Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip -OutFile "$cable.zip"
@@ -213,7 +280,25 @@ Launch
 Dictate 'server'
 Record 'server: requests' 'info' (Get-Content "$Out\server.log" -ErrorAction SilentlyContinue)
 Check 'server: copied' { (Get-Clipboard) -eq 'Hello from the fake server.' }
+Check 'no temporary files left' { -not (Get-ChildItem $data -Filter *.tmp) }
+# Another program has the history open, sharing it the way most do.
+foreach ($share in 'ReadWrite', 'ReadWrite, Delete') {
+    $before = @(Past).Count
+    $held = [IO.File]::Open($historyFile, 'Open', 'Read', $share)
+    Start-Process $exe toggle -Wait; Start-Sleep 2; (Play).WaitForExit(); Start-Sleep 9
+    $held.Close()
+    Record "dictation with history.json open elsewhere ($share)" 'info' "$before -> $(@(Past).Count) on disk; temp files: $(@(Get-ChildItem $data -Filter *.tmp).Count)"
+}
 Quit
+
+# --- https servers: a good certificate is accepted, a bad one refused ---
+foreach ($url in 'https://huggingface.co', 'https://self-signed.badssl.com') {
+    Set-Settings { param($s) $s.stt_servers[0].url = "$url/v1" }
+    Launch; Start-Process $exe toggle -Wait; Start-Sleep 1; (Play).WaitForExit(); Start-Sleep 12
+    Record "https: $url" 'info' (Log)
+    Quit
+}
+Set-Settings { param($s) $s.stt_servers[0].url = 'http://127.0.0.1:18080/v1' }
 
 # --- Typing into another app ---
 Set-Settings { param($s) $s.auto_type = $true }

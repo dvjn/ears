@@ -31,7 +31,7 @@ jobs:
           - { name: windows-setup, platform: windows-latest, asset: '*-setup.exe' }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.platform }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash

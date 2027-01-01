@@ -139,6 +139,60 @@ sleep 3; shot microphone-allowed
 record "toggle with no audio" info "$(tail -5 "$out/ears.log")"
 quit
 
+# --- Unreadable files are kept aside ---
+mode() { stat -f '%Lp' "$1"; }
+for broken in '{"settings": {"stt_servers": [{"api_key": "one"},]}}' '{"settings": "two"}'; do
+  echo "$broken" > "$data/settings.json"; chmod 644 "$data/settings.json"
+  echo '["a","b' > "$data/history.json"
+  launch; quit
+done
+check "broken settings: first copy" grep '"one"' "$data/settings.json.bad"
+check "broken settings: second copy" grep '"two"' "$data/settings.json.bad.2"
+check "broken history: first copy" grep '"a","b' "$data/history.json.bad"
+check "broken history: second copy" grep '"a","b' "$data/history.json.bad.2"
+check "broken settings: defaults written" jq -c '.settings.stt_servers' "$data/settings.json"
+check "only the user can read settings" test "$(mode "$data/settings.json") $(mode "$data/settings.json.bad") $(mode "$data/history.json.bad")" = "600 600 600"
+
+# --- One instance ---
+count() { pgrep -x ears | wc -l | tr -d ' '; }
+sock="${TMPDIR:-/tmp}/dev.dvjn.ears.sock"
+launch; limit 20 osascript -e 'tell application "ears" to quit'; wait_for 10 not_running
+record "socket after a normal quit" info "$(ls "$sock" 2>&1); still running: $(count)"
+pkill -x ears; wait_for 10 not_running
+# Launches at once, $2 rounds of $1, with no socket there or with the one a
+# killed ears left. Counted after the 5 seconds a launch may wait for the lock.
+burst() { # launches, rounds, none|old
+  local round n log counts= bad=0 ready=0
+  for round in $(seq "$2"); do
+    if [ "$3" = none ]; then
+      mv "$sock" /tmp/old.sock 2>/dev/null; mv "${sock%.sock}.lock" /tmp/old.lock 2>/dev/null
+      [ ! -e "$sock" ] && ready=$((ready + 1))
+    else
+      [ -S "$sock" ] && ready=$((ready + 1))
+    fi
+    log="$out/launches-$1-$3-$round.log"
+    for n in $(seq "$1"); do "$bin" 2>> "$log" & done
+    sleep 7
+    n=$(count); counts="$counts$n "
+    if [ "$n" != 1 ]; then
+      bad=$((bad + 1)); echo "round $round: $n left"; ps -axo pid,lstart,command | grep "[M]acOS/ears"; cat "$log"
+    fi
+    pkill -9 -x ears; wait_for 10 not_running
+  done
+  record "$1 launches at once, $3 socket: left per round" info "$counts"
+  check "$1 launches at once, $3 socket: as meant before each round" test "$ready" = "$2"
+  if [ $bad = 0 ]; then record "$1 launches at once, $3 socket: one left" ok "0 of $2 rounds failed"
+  else record "$1 launches at once, $3 socket: one left" FAIL "$bad of $2 rounds failed"; fi
+}
+burst 2 20 none
+burst 6 10 none
+burst 2 20 old
+burst 6 10 old
+"$bin" 2> "$out/starting.log" & sleep 0.1; "$bin" toggle; sleep 6
+check "toggle while starting: one instance" test "$(count)" = 1
+check "toggle while starting: records" grep "capture started" "$out/starting.log"
+quit
+
 # --- Dictation through a virtual microphone ---
 brew install --quiet --cask blackhole-2ch >/dev/null 2>&1
 brew install --quiet switchaudio-osx >/dev/null 2>&1
@@ -156,8 +210,19 @@ dictate server
 record "server: requests" info "$(cat "$out/server.log")"
 check "server: copied" sh -c 'pbpaste | grep "Hello from the fake server"'
 sleep 10; shot after-notification
+check "only the user can read the history" test "$(mode "$data/history.json")" = 600
+check "no temporary files left" sh -c "! ls '$data' | grep tmp"
 check "no dialog after the notification" sh -c "! /tmp/windows $(pid) | grep -v layer=25"
 quit
+
+# --- https servers: a good certificate is accepted, a bad one refused ---
+for url in https://huggingface.co https://self-signed.badssl.com; do
+  set_json ".settings.stt_servers[0].url = \"$url/v1\""
+  before=$(wc -l < "$out/ears.log")
+  launch; "$bin" toggle; sleep 1; afplay "$speech"; sleep 12; quit
+  record "https: $url" info "$(tail -n "+$((before + 1))" "$out/ears.log" | tail -5)"
+done
+set_json '.settings.stt_servers[0].url = "http://127.0.0.1:18080/v1"'
 
 # --- Typing into another app ---
 grant kTCCServiceAccessibility
