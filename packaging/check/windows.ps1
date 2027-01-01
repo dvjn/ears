@@ -179,7 +179,7 @@ Quit
 # --- Dictation through a virtual microphone ---
 $cable = "$env:TEMP\vbcable"
 Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip -OutFile "$cable.zip"
-Record 'virtual cable' 'info' (Get-FileHash "$cable.zip").Hash
+if ((Get-FileHash "$cable.zip").Hash -ne 'B950E39F01AF1D04EA623C8F6D8EB9B6EA5C477C637295FABF20631C85116BFB') { throw 'not the expected VB-CABLE' }
 Expand-Archive "$cable.zip" $cable
 Get-ChildItem $cable -Filter *.cat | ForEach-Object {
     $cert = (Get-AuthenticodeSignature $_.FullName).SignerCertificate

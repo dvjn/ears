@@ -27,8 +27,8 @@ jobs:
         include:
           - { name: macos-arm64, platform: macos-latest, asset: '*_aarch64.dmg' }
           - { name: macos-intel, platform: macos-15-intel, asset: '*_x64.dmg' }
-          #- { name: windows-msi, platform: windows-latest, asset: '*_en-US.msi' }
-          #- { name: windows-setup, platform: windows-latest, asset: '*-setup.exe' }
+          - { name: windows-msi, platform: windows-latest, asset: '*_en-US.msi' }
+          - { name: windows-setup, platform: windows-latest, asset: '*-setup.exe' }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 20

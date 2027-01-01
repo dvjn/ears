@@ -94,20 +94,15 @@ check "new release installs over it" install_dmg "$new"
 check "bundle signature valid" codesign --verify --deep --strict --verbose=2 "$app"
 record "signature" info "$(codesign -dvv "$app" 2>&1)"
 record "architecture" info "$(lipo -archs "$bin")"
-# The Gatekeeper dialog for the app as it ships, and signed ad hoc as a whole.
-gatekeeper() { # name
-  local copy=/tmp/$1/ears.app
-  mkdir "/tmp/$1"; ditto "$app" "$copy"
-  [ "$1" = resigned ] && codesign --force --deep -s - "$copy"
-  xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$copy"
-  limit 20 open "$copy" & sleep 12
-  shot "browser-download-$1"
-  record "browser download, $1" info "$(limit 20 osascript -e 'tell application "System Events" to get {value of static texts, name of buttons} of windows of (processes whose name is "CoreServicesUIAgent")' 2>&1)"
-  limit 20 osascript -e 'tell application "System Events" to tell process "CoreServicesUIAgent" to click (every button of every window whose name is "Cancel" or name is "Done")' > /dev/null 2>&1
-  pkill -x ears; wait_for 10 not_running
-}
-gatekeeper shipped
-gatekeeper resigned
+mkdir /tmp/quarantined; ditto "$app" /tmp/quarantined/ears.app
+xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" /tmp/quarantined/ears.app
+limit 20 open /tmp/quarantined/ears.app & sleep 12
+shot browser-download
+dialog=$(limit 20 osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "CoreServicesUIAgent")' 2>&1)
+# "could not verify" has an Open Anyway in the settings, "damaged" hasn't.
+check "browser download can be allowed" grep "could not verify" <<< "$dialog"
+limit 20 osascript -e 'tell application "System Events" to tell process "CoreServicesUIAgent" to click (every button of every window whose name is "Cancel" or name is "Done")' > /dev/null 2>&1
+pkill -x ears; wait_for 10 not_running
 
 # --- Start ---
 launch
