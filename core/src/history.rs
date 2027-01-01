@@ -9,7 +9,7 @@ const FILE: &str = "history.json";
 
 /// The saved history, or `None` when there is none or it can't be read.
 pub fn load(dir: &Path) -> Option<Vec<String>> {
-    file_store::read_json(dir, FILE)
+    file_store::read_json(dir, FILE, |_| true)
 }
 
 /// Best-effort: a failed write keeps the history in memory only.
@@ -17,6 +17,12 @@ pub fn save(dir: &Path, history: &[String]) {
     if let Ok(data) = serde_json::to_vec(history) {
         file_store::write(dir, FILE, &data);
     }
+}
+
+/// Empty the saved history, along with any copies of unreadable ones.
+pub fn clear(dir: &Path) {
+    file_store::remove(dir, FILE);
+    save(dir, &[]);
 }
 
 #[cfg(test)]

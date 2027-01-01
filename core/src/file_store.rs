@@ -2,7 +2,7 @@
 // in the same place and shape the Tauri store plugin wrote it, so existing
 // settings carry over.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -36,9 +36,12 @@ impl FileStore {
 
     /// The store in `dir`; `None` keeps settings in memory only.
     pub fn in_dir(dir: Option<PathBuf>) -> FileStore {
+        let valid = |values: &serde_json::Map<String, serde_json::Value>| {
+            values.get("settings").is_none_or(|s| s.is_object())
+        };
         let values = dir
             .as_deref()
-            .and_then(|dir| read_json(dir, FILE))
+            .and_then(|dir| read_json(dir, FILE, valid))
             .unwrap_or_default();
         FileStore {
             dir,
@@ -53,30 +56,85 @@ impl Default for FileStore {
     }
 }
 
+/// Unreadable files that couldn't be kept aside: not to be written over.
+static STUCK: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// Read a JSON file in the data directory; `None` when there is none. One that
-/// can't be read is renamed to `<file>.bad`, so the next save doesn't replace
-/// the only copy.
-pub(crate) fn read_json<T: DeserializeOwned>(dir: &Path, file: &str) -> Option<T> {
+/// can't be read, or isn't `valid`, is kept aside (see [`set_aside`]).
+pub(crate) fn read_json<T: DeserializeOwned>(
+    dir: &Path,
+    file: &str,
+    valid: impl Fn(&T) -> bool,
+) -> Option<T> {
     let path = dir.join(file);
     let read = match std::fs::read(&path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
         Err(e) => Err(e.to_string()),
         Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string()),
     };
-    read.inspect_err(|e| {
-        eprintln!("{file} can't be read, keeping it as {file}.bad: {e}");
-        let _ = std::fs::rename(&path, dir.join(format!("{file}.bad")));
-    })
-    .ok()
+    let problem = match read {
+        Ok(value) if valid(&value) => return Some(value),
+        Ok(_) => "unexpected contents".to_string(),
+        Err(e) => e,
+    };
+    eprintln!("{file} can't be read, keeping a copy: {problem}");
+    if !set_aside(dir, file) {
+        STUCK.lock().unwrap().push(path);
+    }
+    None
+}
+
+/// The names an unreadable file is kept under, oldest first.
+fn copies(dir: &Path, file: &str) -> [PathBuf; 5] {
+    ["bad", "bad.2", "bad.3", "bad.4", "bad.5"].map(|ext| dir.join(format!("{file}.{ext}")))
+}
+
+/// Rename an unreadable file to the first free name of its [`copies`], so the
+/// next save doesn't replace it. With all of them taken, the newest copy goes.
+fn set_aside(dir: &Path, file: &str) -> bool {
+    let path = dir.join(file);
+    let copies = copies(dir, file);
+    let free = copies.iter().find(|copy| !copy.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&path, free.unwrap_or(&copies[4])).is_ok()
+}
+
+/// Delete a file in the data directory and every copy of it.
+pub(crate) fn remove(dir: &Path, file: &str) {
+    let path = dir.join(file);
+    for copy in copies(dir, file).iter().chain([&path]) {
+        let _ = std::fs::remove_file(copy);
+    }
+    STUCK.lock().unwrap().retain(|stuck| *stuck != path);
 }
 
 /// Replace a file in the data directory in one step, so a crash or a full disk
-/// leaves the old one. Best-effort.
+/// leaves the old one. Only the user can read it. Best-effort.
 pub(crate) fn write(dir: &Path, file: &str, data: &[u8]) {
+    let path = dir.join(file);
+    let mut stuck = STUCK.lock().unwrap();
+    if stuck.contains(&path) {
+        if !set_aside(dir, file) {
+            return;
+        }
+        stuck.retain(|p| *p != path);
+    }
+    drop(stuck);
     let _ = std::fs::create_dir_all(dir);
     let tmp = dir.join(format!("{file}.tmp"));
-    if std::fs::write(&tmp, data).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join(file));
+    // One left by a crash would keep its own permissions.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&tmp).and_then(|mut f| f.write_all(data));
+    if written.is_ok() {
+        let _ = std::fs::rename(&tmp, path);
     }
 }
 

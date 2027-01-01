@@ -231,7 +231,9 @@ impl Engine {
     pub fn clear_history(&self) {
         let mut history = self.history.lock().unwrap();
         history.clear();
-        self.save_history(&history);
+        if let Some(dir) = self.store.data_dir() {
+            history::clear(&dir);
+        }
     }
 
     // ---- Recording ---------------------------------------------------------
