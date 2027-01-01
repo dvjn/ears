@@ -205,9 +205,11 @@ mod tests {
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = socket.listen(1).unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (accepted, was_accepted) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let (conn, _) = listener.accept().await.unwrap();
             let _ws = tokio_tungstenite::accept_async(conn).await.unwrap();
+            accepted.send(()).unwrap();
             std::future::pending::<()>().await
         });
 
@@ -226,7 +228,9 @@ mod tests {
             Arc::default(),
         );
         let ended = tokio::time::timeout(Duration::from_secs(20), run).await;
-        assert!(connected.load(Ordering::Acquire));
         assert!(ended.is_ok(), "still sending to a dead server");
+        was_accepted.await.unwrap();
+        // The rest of the recording gets its preview from requests again.
+        assert!(!connected.load(Ordering::Acquire));
     }
 }

@@ -56,9 +56,18 @@ pub(crate) mod test_server {
 
     /// Answers every request with this JSON.
     pub fn answering(json: &'static str) -> String {
+        answering_each(std::iter::repeat((200, json)))
+    }
+
+    /// Answers the requests in turn with these statuses and JSON, then hangs
+    /// up on any more.
+    pub fn answering_each(
+        answers: impl IntoIterator<Item = (u16, &'static str), IntoIter: Send + 'static>,
+    ) -> String {
         let (listener, url) = listen();
+        let answers = answers.into_iter();
         std::thread::spawn(move || {
-            for mut conn in listener.incoming().flatten() {
+            for (mut conn, (status, json)) in listener.incoming().flatten().zip(answers) {
                 let (mut request, mut buf) = (Vec::new(), [0; 4096]);
                 while !complete(&request) {
                     match conn.read(&mut buf) {
@@ -68,7 +77,7 @@ pub(crate) mod test_server {
                 }
                 let _ = write!(
                     conn,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
                      content-length: {}\r\nconnection: close\r\n\r\n{json}",
                     json.len()
                 );

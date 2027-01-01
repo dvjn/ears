@@ -626,7 +626,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::test_server::mute;
+    use crate::http::test_server::{answering_each, mute};
 
     struct Ignore;
     impl EventSink for Ignore {
@@ -667,5 +667,25 @@ mod tests {
         // One request may have to time out (30 s), then the final pass (15 s).
         let took = stopped.elapsed();
         assert!(took < Duration::from_secs(50), "took {took:?}");
+    }
+
+    #[tokio::test]
+    async fn one_error_does_not_lose_the_rest() {
+        let url = answering_each([
+            (503, "{}"),
+            (200, r#"{"text":"two"}"#),
+            (200, r#"{"text":"three"}"#),
+            (503, "{}"), // the final pass
+        ]);
+        let session = Session::fake(Session::fake_config(url), Arc::new(Ignore));
+        for _ in 0..3 {
+            hear(&session, 0.3, 600);
+            hear(&session, 0.001, 800);
+        }
+        // Stopped before any of them is answered.
+        let FinalTranscript::Text(text) = session.shutdown().await else {
+            panic!("no text");
+        };
+        assert_eq!(text, "two three");
     }
 }

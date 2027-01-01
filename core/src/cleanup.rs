@@ -243,4 +243,31 @@ mod tests {
         let cleaned = postprocess(None, t, &cfg).await.unwrap();
         assert_eq!(cleaned, "So the plan is to ship.");
     }
+
+    #[test]
+    fn words_written_together_or_as_digits_are_not_new() {
+        assert!(resembles("one hundred and twenty five", "125"));
+        assert!(resembles("a p i k e y", "API key"));
+        assert!(resembles("get user name by email", "getUserNameByEmail"));
+        // Runs of whole words only: "done" is not in "abandoned".
+        let t = "delete the abandoned branches on the server";
+        assert!(!resembles(t, "Done."));
+        // Here the reply also dropped "I think it was".
+        assert!(!resembles(
+            "uh I think it was cooper netties",
+            "Kubernetes."
+        ));
+    }
+
+    #[test]
+    fn text_without_spaces_is_not_one_word() {
+        assert!(resembles(
+            "えーと、今日は、その、天気が、いい、です",
+            "今日は天気がいいです。"
+        ));
+        assert!(resembles(
+            "嗯，我们，那个，明天，开会，吧",
+            "我们明天开会吧。"
+        ));
+    }
 }
