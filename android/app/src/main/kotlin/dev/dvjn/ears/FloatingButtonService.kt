@@ -194,6 +194,12 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
             if (keyboard != null) this.keyboard = keyboard
             if (overlay == null) addOverlay()
             shown.targetState = true
+            // It counts from when it can be read, which is later after the lock screen.
+            if (notice != null && !main.hasCallbacks(dropNotice)) {
+                val time = getSystemService(AccessibilityManager::class.java)
+                    .getRecommendedTimeoutMillis(NOTICE_MS, AccessibilityManager.FLAG_CONTENT_TEXT)
+                main.postDelayed(dropNotice, time.toLong())
+            }
         } else if (overlay != null) {
             shown.targetState = false
         }
@@ -234,9 +240,6 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     private fun tell(text: String?) {
         main.removeCallbacks(dropNotice)
         notice = text
-        val time = getSystemService(AccessibilityManager::class.java)
-            .getRecommendedTimeoutMillis(NOTICE_MS, AccessibilityManager.FLAG_CONTENT_TEXT)
-        if (text != null) main.postDelayed(dropNotice, time.toLong())
         update()
     }
 
