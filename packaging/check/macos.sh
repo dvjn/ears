@@ -103,7 +103,8 @@ gatekeeper() { # name
   limit 20 open "$copy" & sleep 12
   shot "browser-download-$1"
   record "browser download, $1" info "$(limit 20 osascript -e 'tell application "System Events" to get {value of static texts, name of buttons} of windows of (processes whose name is "CoreServicesUIAgent")' 2>&1)"
-  pkill CoreServicesUIAgent; pkill -x ears; wait_for 10 not_running
+  limit 20 osascript -e 'tell application "System Events" to tell process "CoreServicesUIAgent" to click (every button of every window whose name is "Cancel" or name is "Done")' > /dev/null 2>&1
+  pkill -x ears; wait_for 10 not_running
 }
 gatekeeper shipped
 gatekeeper resigned
@@ -115,7 +116,7 @@ sleep 20
 check "stays running" running
 shot started
 /tmp/windows all > "$out/started-windows.txt"
-check "tray icon" grep -iE "layer=25 .*ears" "$out/started-windows.txt"
+check "tray icon" limit 20 osascript -e 'tell application "System Events" to get {name, title} of menu bar items of menu bar 2 of process "ears"'
 check "settings kept" jq -ce '.settings | select(.silence_stop_secs == 4 and .history_limit == 7 and .stt_servers[0].name == "Mine" and .stt_servers[0].api_key == "k-123") | {silence_stop_secs, history_limit, stt_selected}' "$data/settings.json"
 check "history kept" jq -ce 'select(.[0] == "an older dictation")' "$data/history.json"
 
@@ -159,8 +160,8 @@ launch
 dictate server
 record "server: requests" info "$(cat "$out/server.log")"
 check "server: copied" sh -c 'pbpaste | grep "Hello from the fake server"'
-sleep 15; shot after-notification
-/tmp/windows all > "$out/after-notification.txt"
+sleep 10; shot after-notification
+check "no window after the notification" sh -c "! /tmp/windows $(pid) | grep layer=0"
 quit
 
 # --- Typing into another app ---
@@ -168,10 +169,10 @@ grant kTCCServiceAccessibility
 grant kTCCServicePostEvent
 set_json '.settings.auto_type = true'
 launch
-limit 20 osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document'
-sleep 2
+touch /tmp/typed.txt; limit 20 open -e /tmp/typed.txt; sleep 4
 dictate typing
-typed=$(limit 20 osascript -e 'tell application "TextEdit" to get text of document 1')
+typed=$(limit 20 osascript -e 'tell application "System Events" to get value of text area 1 of scroll area 1 of window 1 of process "TextEdit"' 2>&1)
+record "typing: permissions" info "$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, auth_value from access where client = '$id'") TextEdit has: $typed"
 check "typing: reached TextEdit" test "$typed" = "Hello from the fake server."
 pkill -x TextEdit
 quit

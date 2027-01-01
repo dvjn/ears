@@ -5,7 +5,8 @@ import json
 import re
 import struct
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 
 PORT, LOG, TEXT = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
@@ -43,4 +44,4 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+ThreadingTCPServer(("127.0.0.1", PORT), Handler).serve_forever()
