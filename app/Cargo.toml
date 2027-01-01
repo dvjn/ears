@@ -78,6 +78,12 @@ files = { "systemd/ears.service" = "usr/lib/systemd/user/ears.service" }
 minimum-system-version = "10.15"
 # The microphone usage description: without it macOS refuses the mic.
 info-plist-path = "packaging/Info.plist"
+# Signed ad hoc ("-", no Apple account). Without a signature over the whole
+# bundle, macOS on Apple silicon calls a downloaded ears damaged and offers
+# only the Trash, with no "Open Anyway". cargo-packager turns on the hardened
+# runtime, which needs the entitlement to reach the microphone.
+signing-identity = "-"
+entitlements = "packaging/entitlements.plist"
 
 # `cargo generate-rpm -p app` after a release build (paths from the
 # workspace root).
