@@ -8,16 +8,19 @@
       "package-name": "ears",
       "include-component-in-tag": false,
       "skip-changelog": true,
+      "exclude-paths": ["android", "ffi"],
       "extra-files": [
         { "type": "toml", "path": "app/Cargo.toml", "jsonpath": "$.package.version" },
         { "type": "toml", "path": "core/Cargo.toml", "jsonpath": "$.package.version" },
+        { "type": "toml", "path": "ffi/Cargo.toml", "jsonpath": "$.package.version" },
         { "type": "toml", "path": "stt/Cargo.toml", "jsonpath": "$.package.version" },
         { "type": "toml", "path": "llm/Cargo.toml", "jsonpath": "$.package.version" },
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value==='ears' || @.name.value==='ears-core' || @.name.value==='ears-stt' || @.name.value==='ears-llm')].version"
+          "jsonpath": "$.package[?(@.name.value==='ears' || @.name.value==='ears-core' || @.name.value==='ears-ffi' || @.name.value==='ears-stt' || @.name.value==='ears-llm')].version"
         },
+        { "type": "generic", "path": "android/app/build.gradle.kts" },
         { "type": "generic", "path": "packaging/ears/PKGBUILD" },
         { "type": "generic", "path": "packaging/ears-stt/PKGBUILD" },
         { "type": "generic", "path": "packaging/ears-llm/PKGBUILD" }

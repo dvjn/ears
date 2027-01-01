@@ -1,0 +1,5 @@
+# Tools for the Android app. Kept apart from the root mise.toml so CI jobs that
+# don't build the app don't install a JDK.
+[tools]
+java = "temurin-21"
+"cargo:cargo-ndk" = "4.1.2"

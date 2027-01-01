@@ -94,7 +94,8 @@ impl EventSink for Events {
             Event::LivePartial(text) => self.0.partial(text),
             Event::MicLevel(rms) => self.0.level(rms),
             Event::LiveError(message) => self.0.error(message),
-            // The rest come from the desktop engine.
+            // Kotlin watches the microphone itself; the rest come from the
+            // desktop engine.
             _ => {}
         }
     }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ears</string>
+    <string name="keyboard">ears voice keyboard</string>
+    <string name="floating_button">ears floating button</string>
+    <string name="floating_button_summary">A button next to your keyboard to dictate into any app</string>
+    <string name="floating_button_description">Shows a button next to your keyboard when a text field is selected. Tap it and speak, and the text goes in at the cursor.\n\nears uses this access to see what type of field is selected and where the keyboard is, to show the button, and to insert the text. When it inserts, it reads the text around the cursor and the selected text, only to add a space and to check that yours arrived. It stays away from password fields, and it doesn\'t keep or send what is on your screen.</string>
+</resources>
