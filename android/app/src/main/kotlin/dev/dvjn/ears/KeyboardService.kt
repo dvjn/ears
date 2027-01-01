@@ -123,7 +123,7 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
                         else -> status
                     },
                     news = idle,
-                    lines = if (landscape) 1 else 3,
+                    lines = if (landscape) 1 else 2,
                 )
                 Level({ dictator.level }, Modifier.fillMaxWidth())
                 if (!idle) Spacer(Modifier.keepScreenOn())

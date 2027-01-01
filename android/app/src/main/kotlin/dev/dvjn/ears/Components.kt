@@ -57,19 +57,21 @@ fun Symbol(icon: Int, label: String? = null) = Icon(painterResource(icon), label
 /** How loud the microphone is, 0 to 1. */
 @Composable
 fun Level(level: () -> Float, modifier: Modifier = Modifier) =
-    LinearProgressIndicator(level, modifier.clearAndSetSemantics {})
+    LinearProgressIndicator(level, modifier.clearAndSetSemantics {}, drawStopIndicator = {})
 
-/** The newest words of [text], in a few lines. Screen readers speak it when it is [news]. */
+/** The newest words of [text], always [lines] high, so that nothing around it moves. Screen readers speak it when it is [news]. */
 @Composable
-fun TailText(text: String, news: Boolean, lines: Int = 3) {
+fun TailText(text: String, news: Boolean, lines: Int = 2) {
     val style = MaterialTheme.typography.bodyMedium
+    // Lines grow with the font, which Android scales less the larger it is.
+    val line = with(LocalDensity.current) { style.fontSize.toDp() } * (style.lineHeight.value / style.fontSize.value)
     Text(
         text,
         Modifier
-            .heightIn(max = with(LocalDensity.current) { style.lineHeight.toDp() * lines })
+            .heightIn(max = line * lines)
             .verticalScroll(rememberScrollState(), reverseScrolling = true)
             .semantics { if (news) liveRegion = LiveRegionMode.Polite },
-        minLines = minOf(lines, 2),
+        minLines = lines,
         style = style,
     )
 }

@@ -2,15 +2,12 @@ package dev.dvjn.ears
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
-import android.animation.TimeInterpolator
-import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Region
@@ -18,23 +15,64 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.VelocityTracker
 import android.view.View
-import android.view.ViewConfiguration
-import android.view.WindowInsets
+import android.view.WindowInsets.Type
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.PathInterpolator
-import android.widget.FrameLayout
-import android.widget.LinearLayout
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toAndroidRect
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.layout.onLayoutRectChanged
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import kotlin.concurrent.thread
-import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * A button over the keyboard, whichever that is, to dictate into the selected
@@ -54,7 +92,17 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     private lateinit var prefs: Prefs
     private lateinit var dictator: Dictator
     private lateinit var windowManager: WindowManager
-    private lateinit var overlay: Overlay
+    private val host = ComposeHost()
+
+    /** The window with the button, while there is one, and whether that is to be seen or to fade away. */
+    private var overlay: View? = null
+    private lateinit var shown: MutableTransitionState<Boolean>
+
+    /** The top of the keyboard, from the top of the screen. The button keeps its place when it closes. */
+    private var keyboard by mutableIntStateOf(0)
+
+    /** How far the button is above the keyboard. */
+    private var offset by mutableFloatStateOf(0f)
 
     /** The selected text field, as its app describes it to a keyboard. */
     private var editor: EditorInfo? = null
@@ -71,7 +119,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     private var closed = false
 
     /** Something to tell the user about the last dictation. */
-    private var notice: String? = null
+    private var notice by mutableStateOf<String?>(null)
     private val dropNotice = Runnable {
         notice = null
         update()
@@ -88,7 +136,8 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
         prefs = Prefs(this)
         dictator = Dictator(this, this)
         windowManager = getSystemService(WindowManager::class.java)
-        overlay = Overlay()
+        // At first, clear of the message box that is usually right above the keyboard.
+        offset = prefs.buttonOffset?.toFloat() ?: (72 * resources.displayMetrics.density)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         update()
     }
@@ -99,7 +148,8 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
             main.removeCallbacks(dropNotice)
             main.removeCallbacks(leave)
             closed = true
-            overlay.remove()
+            overlay?.let(windowManager::removeViewImmediate)
+            host.close()
             dictator.close()
         }
         return false
@@ -129,19 +179,10 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
 
     override fun onInterrupt() {}
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        if (!::overlay.isInitialized || closed) return
-        // New colors or a new screen size.
-        overlay.remove()
-        overlay = Overlay()
-        update()
-    }
-
     // ---- When to show ------------------------------------------------------
 
     private fun update() {
-        if (!::overlay.isInitialized || closed) return
+        if (!::dictator.isInitialized || closed) return
         val type = editor?.inputType
         val hidden = (type != null && isPassword(type)) ||
             getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -150,10 +191,11 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
         val keyboard = keyboardTop()
         val offered = keyboard != null && type != null && takesWords(type) && !earsKeyboard()
         if (!hidden && (offered || dictator.state != Dictator.State.Idle || notice != null)) {
-            overlay.show(keyboard)
-            if (notice != null && !main.hasCallbacks(dropNotice)) main.postDelayed(dropNotice, NOTICE_MS)
-        } else {
-            overlay.hide()
+            if (keyboard != null) this.keyboard = keyboard
+            if (overlay == null) addOverlay()
+            shown.targetState = true
+        } else if (overlay != null) {
+            shown.targetState = false
         }
     }
 
@@ -182,10 +224,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
         dictator.start()?.let(::tell)
     }
 
-    override fun onChanged() {
-        update()
-        overlay.level(dictator.level)
-    }
+    override fun onChanged() = update()
 
     override fun onDone(text: String?, note: String?) {
         tell(note)
@@ -195,6 +234,9 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     private fun tell(text: String?) {
         main.removeCallbacks(dropNotice)
         notice = text
+        val time = getSystemService(AccessibilityManager::class.java)
+            .getRecommendedTimeoutMillis(NOTICE_MS, AccessibilityManager.FLAG_CONTENT_TEXT)
+        if (text != null) main.postDelayed(dropNotice, time.toLong())
         update()
     }
 
@@ -215,7 +257,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
             if (arrived(text) { ic.getSurroundingText(text.length, 0, 0)?.text }) return@thread
             main.post {
                 copyText(text)
-                tell(NOT_TAKEN)
+                tell(listOfNotNull(note, NOT_TAKEN).joinToString(". "))
             }
         }
     }
@@ -226,222 +268,132 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
      * A window over the whole screen that takes touches only where the button or
      * the panel is. These move inside it, which is smooth; moving a window is not.
      */
-    private inner class Overlay {
-        private val p = Palette(this@FloatingButtonService)
-        private val screen = windowManager.currentWindowMetrics
-        private val height = screen.bounds.height()
-        private val edges = screen.windowInsets
-            .getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        private val size = px(56)
-        private val margin = px(8)
-
-        /** How far the button is above the keyboard: at first, clear of the message box that is usually there. */
-        private var offset = prefs.buttonOffset ?: px(72)
-        private var keyboard = height * 3 / 5
-        private var shown: View? = null
-        private var added = false
-        private var dragging = false
-
-        private val button = iconButton(R.drawable.ic_mic, "Dictate", p.accent, p.accentInk, onClick = ::start).apply {
-            elevation = px(6).toFloat()
-            setOnTouchListener(Drag())
-        }
-
-        private val text = TailTextView(this@FloatingButtonService, 3).apply {
-            minLines = 2
-            gravity = Gravity.CENTER_VERTICAL
-            textSize = 15f
-            setTextColor(p.text)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        private val meter = LevelView(this@FloatingButtonService, p.rec, p.raised)
-        private val cancel = iconButton(R.drawable.ic_close, "Cancel", p.raised, p.text) {
-            main.removeCallbacks(dropNotice)
-            notice = null
-            dictator.cancel()
-            update()
-        }
-        private val stop = iconButton(R.drawable.ic_stop, "Stop", p.rec, p.recInk) { dictator.stop() }
-        private val panel = LinearLayout(this@FloatingButtonService).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = rounded(p.surface, 16, p.line)
-            elevation = px(6).toFloat()
-            setPadding(px(14), px(10), px(10), px(10))
-            addView(
-                LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(text, LinearLayout.LayoutParams(-1, -2))
-                    addView(meter, LinearLayout.LayoutParams(-1, px(4)).apply { topMargin = px(8) })
-                },
-                LinearLayout.LayoutParams(0, -2, 1f),
-            )
-            for (view in listOf(cancel, stop)) {
-                addView(view, LinearLayout.LayoutParams(px(48), px(48)).apply { marginStart = px(8) })
-            }
-        }
-
-        private val holder = FrameLayout(this@FloatingButtonService).apply {
-            clipChildren = false
-            addView(button, FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END))
-            addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-            for (view in listOf(button, panel)) {
-                view.alpha = 0f
-                view.visibility = View.INVISIBLE
-            }
-        }
-        private val root = FrameLayout(this@FloatingButtonService).apply {
-            clipChildren = false
-            val width = minOf(screen.bounds.width() - edges.left - edges.right - 2 * margin, px(460))
-            addView(
-                holder,
-                FrameLayout.LayoutParams(width, -2, Gravity.BOTTOM or Gravity.END).apply { marginEnd = edges.right + margin },
-            )
-            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> takeTouches() }
-        }
-
-        fun show(keyboard: Int?) {
-            val state = dictator.state
-            if (state != Dictator.State.Idle || notice != null) {
-                val now = when (state) {
-                    Dictator.State.Listening -> dictator.preview.ifEmpty { dictator.hint }
-                    Dictator.State.Working -> "Transcribing…"
-                    Dictator.State.Idle -> notice
-                }
-                if (text.text.toString() != now) text.text = now
-                stop.visibility = if (state == Dictator.State.Listening) View.VISIBLE else View.GONE
-                meter.visibility = if (state == Dictator.State.Listening) View.VISIBLE else View.INVISIBLE
-                swap(panel)
-            } else {
-                swap(button)
-            }
-            root.keepScreenOn = state != Dictator.State.Idle
-
-            // It keeps its place when the keyboard closes under a dictation.
-            val moved = keyboard != null && keyboard != this.keyboard
-            if (keyboard != null) this.keyboard = keyboard
-            if (!added) {
-                added = true
-                root.alpha = 0f
-                holder.translationY = place()
-                windowManager.addView(root, window())
-            } else if (moved && !dragging) {
-                move(EASE, MOVE_MS)
-            }
-            root.animate().alpha(1f).setDuration(FADE_MS)
-        }
-
-        fun hide() {
-            if (added) root.animate().alpha(0f).setDuration(FADE_MS).withEndAction(::remove)
-        }
-
-        /** Hide at once. */
-        fun remove() {
-            root.animate().cancel()
-            if (added) windowManager.removeViewImmediate(root)
-            added = false
-        }
-
-        fun level(level: Float) = meter.show(level)
-
-        private fun swap(view: View) {
-            val old = shown
-            if (old === view) return
-            shown = view
-            old?.animate()?.alpha(0f)?.setDuration(FADE_MS)?.withEndAction { old.visibility = View.INVISIBLE }
-            meter.show(0f)
-            view.animate().cancel()
-            view.visibility = View.VISIBLE
-            view.animate().alpha(1f).setDuration(FADE_MS)
-            takeTouches()
-        }
-
-        /** Where the bottom of the button and the panel belongs, from the bottom of the screen. */
-        private fun place() = (keyboard - offset.coerceIn(0, room()) - height).toFloat()
-
-        /** How far up the button can go: below the status bar and a cutout. */
-        private fun room() = (keyboard - size - edges.top - margin).coerceAtLeast(0)
-
-        private fun move(how: TimeInterpolator, ms: Long) {
-            holder.animate().translationY(place()).setInterpolator(how).setDuration(ms)
-            takeTouches()
-        }
-
-        /** Everything around the button belongs to the app and the keyboard below. */
-        private fun takeTouches() {
-            val view = shown ?: return
-            val area = Rect(view.left, view.top, view.right, view.bottom)
-            area.offset(holder.left, holder.top + place().toInt())
-            root.rootSurfaceControl?.setTouchableRegion(Region(area))
-        }
-
-        private fun window() = LayoutParams(
+    private fun addOverlay() {
+        shown = MutableTransitionState(false)
+        val view = ComposeView(this)
+        host.attach(view)
+        view.setContent { EarsTheme { Overlay() } }
+        val window = LayoutParams(
             LayoutParams.MATCH_PARENT,
             LayoutParams.MATCH_PARENT,
             LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             // Never takes the focus, so the field and the keyboard keep it.
             LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
-        ).apply {
-            layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            setFitInsetsTypes(0)
-            title = "ears"
+        )
+        window.layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        window.setFitInsetsTypes(0)
+        window.title = "ears"
+        windowManager.addView(view, window)
+        overlay = view
+    }
+
+    @Composable
+    private fun Overlay() {
+        val view = LocalView.current
+        val screen = remember(LocalConfiguration.current) { windowManager.currentWindowMetrics }
+        val edges = screen.windowInsets.getInsetsIgnoringVisibility(Type.systemBars() or Type.displayCutout())
+        // The button ends below the status bar and a cutout.
+        val top = edges.top + with(LocalDensity.current) { (MARGIN + 56.dp).toPx() }
+        val keyboard by animateIntAsState(minOf(keyboard, screen.bounds.height()))
+        fun height() = offset.coerceIn(0f, maxOf(keyboard - top, 0f))
+
+        // Nothing takes touches until it has its place.
+        DisposableEffect(Unit) {
+            view.rootSurfaceControl?.setTouchableRegion(Region())
+            onDispose {}
         }
-
-        /** Moves the button up and down, out of the way of what it covers. */
-        private inner class Drag : View.OnTouchListener {
-            private val slop = ViewConfiguration.get(this@FloatingButtonService).scaledTouchSlop
-            private val speed = VelocityTracker.obtain()
-            private var from = 0f
-            private var was = 0
-
-            @SuppressLint("ClickableViewAccessibility") // Taps still go to the button's click listener.
-            override fun onTouch(view: View, event: MotionEvent): Boolean {
-                // On the screen, as the button itself moves.
-                val finger = event.rawY
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) speed.clear()
-                MotionEvent.obtain(event).run {
-                    setLocation(event.rawX, finger)
-                    speed.addMovement(this)
-                    recycle()
+        if (shown.isIdle && !shown.currentState) {
+            LaunchedEffect(Unit) {
+                // It may be wanted again by now.
+                if (shown.targetState) return@LaunchedEffect
+                windowManager.removeView(view.rootView)
+                overlay = null
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets(left = edges.left, right = edges.right))
+                .padding(horizontal = MARGIN),
+            contentAlignment = Alignment.BottomEnd,
+        ) {
+            AnimatedVisibility(
+                shown,
+                Modifier
+                    .offset { IntOffset(0, (keyboard - height()).roundToInt() - screen.bounds.height()) }
+                    // Everything around it belongs to the app and the keyboard below.
+                    .onLayoutRectChanged(throttleMillis = 0, debounceMillis = SETTLE_MS) {
+                        view.rootSurfaceControl?.setTouchableRegion(Region(it.boundsInRoot.toAndroidRect()))
+                    },
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                AnimatedContent(
+                    targetState = dictator.state != Dictator.State.Idle || notice != null,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() using SizeTransform(clip = false) },
+                    contentAlignment = Alignment.BottomEnd,
+                ) { busy ->
+                    if (busy) {
+                        Panel()
+                    } else {
+                        FloatingActionButton(
+                            ::start,
+                            Modifier.draggable(
+                                rememberDraggableState { offset = height() - it },
+                                Orientation.Vertical,
+                                onDragStopped = { prefs.buttonOffset = height().roundToInt() },
+                            ),
+                        ) { Symbol(R.drawable.ic_mic, "Dictate") }
+                    }
                 }
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        from = finger
-                        was = offset.coerceIn(0, room())
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (!dragging && abs(from - finger) > slop) {
-                            dragging = true
-                            view.isPressed = false
-                            from += if (finger > from) slop else -slop
-                            holder.animate().cancel()
-                        }
-                        if (dragging) {
-                            offset = (was + (from - finger).toInt()).coerceIn(0, room())
-                            holder.translationY = place()
-                        }
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
-                        // It slows down from the finger's speed.
-                        speed.computeCurrentVelocity(1000)
-                        offset = (offset - speed.yVelocity * FLING_MS / 2000).toInt().coerceIn(0, room())
-                        prefs.buttonOffset = offset
-                        move(DecelerateInterpolator(), FLING_MS)
-                        dragging = false
-                        return true
-                    }
-                }
-                return dragging
             }
         }
     }
 
+    @Composable
+    private fun Panel() {
+        val colors = MaterialTheme.colorScheme
+        val state = dictator.state
+        Surface(
+            Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = colors.surfaceContainerHigh,
+            shadowElevation = 6.dp,
+        ) {
+            Row(Modifier.padding(16.dp, 8.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    TailText(
+                        when (state) {
+                            Dictator.State.Listening -> dictator.preview.ifEmpty { dictator.hint }
+                            Dictator.State.Working -> dictator.hint
+                            Dictator.State.Idle -> notice ?: ""
+                        },
+                        news = state != Dictator.State.Listening,
+                    )
+                    if (state == Dictator.State.Listening) Level({ dictator.level }, Modifier.fillMaxWidth())
+                }
+                if (state != Dictator.State.Idle) Spacer(Modifier.keepScreenOn())
+                IconButton(::cancel) { Symbol(R.drawable.ic_close, "Cancel") }
+                if (state == Dictator.State.Listening) {
+                    FilledIconButton(
+                        { dictator.stop() },
+                        colors = IconButtonDefaults.filledIconButtonColors(colors.error, colors.onError),
+                    ) { Symbol(R.drawable.ic_stop, "Stop") }
+                }
+            }
+        }
+    }
+
+    private fun cancel() {
+        dictator.cancel()
+        tell(null)
+    }
+
     private companion object {
-        const val NOTICE_MS = 5000L
+        val MARGIN = 8.dp
+        const val NOTICE_MS = 5000
         const val LEAVE_MS = 1500L
-        const val FADE_MS = 150L
-        const val MOVE_MS = 250L
-        const val FLING_MS = 250L
-        val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
+        const val SETTLE_MS = 100L
     }
 }
