@@ -255,10 +255,11 @@ if (Select-String -Path $exe -Pattern 'tinyasr-models' -SimpleMatch -Quiet) {
     Start-Sleep 2
     Play | Out-Null
     Start-Sleep 4
-    Get-PnpDevice -Class MEDIA -Status OK | Where-Object FriendlyName -like '*VB-Audio*' | Disable-PnpDevice -Confirm:$false
+    Get-PnpDevice -Class AudioEndpoint, MEDIA | Where-Object FriendlyName -like '*VB-Audio*' |
+        ForEach-Object { pnputil /disable-device $_.InstanceId /force } | Out-Host
     Start-Sleep 20
     Shot 'unplugged'
-    Record 'microphone unplugged mid-dictation' 'info' "history $before -> $(@(Past).Count): $(@(Past)[0]); $(Log)"
+    Record 'microphone unplugged mid-dictation' 'info' "$((Get-PnpDevice -Class AudioEndpoint | Where-Object FriendlyName -like 'CABLE Output*').Status); history $before -> $(@(Past).Count): $(@(Past)[0]); $(Log)"
     Check 'unplugged: still running' { Ears | ForEach-Object Id }
     Quit
 } else { Record 'this device' 'info' 'not in this release' }
