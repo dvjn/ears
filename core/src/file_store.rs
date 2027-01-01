@@ -2,8 +2,11 @@
 // in the same place and shape the Tauri store plugin wrote it, so existing
 // settings carry over.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+use serde::de::DeserializeOwned;
 
 use crate::Store;
 
@@ -33,7 +36,10 @@ impl FileStore {
 
     /// The store in `dir`; `None` keeps settings in memory only.
     pub fn in_dir(dir: Option<PathBuf>) -> FileStore {
-        let values = dir.as_deref().and_then(read).unwrap_or_default();
+        let values = dir
+            .as_deref()
+            .and_then(|dir| read_json(dir, FILE))
+            .unwrap_or_default();
         FileStore {
             dir,
             values: Mutex::new(values),
@@ -47,9 +53,31 @@ impl Default for FileStore {
     }
 }
 
-fn read(dir: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let data = std::fs::read(dir.join(FILE)).ok()?;
-    serde_json::from_slice(&data).ok()
+/// Read a JSON file in the data directory; `None` when there is none. One that
+/// can't be read is renamed to `<file>.bad`, so the next save doesn't replace
+/// the only copy.
+pub(crate) fn read_json<T: DeserializeOwned>(dir: &Path, file: &str) -> Option<T> {
+    let path = dir.join(file);
+    let read = match std::fs::read(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(e) => Err(e.to_string()),
+        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string()),
+    };
+    read.inspect_err(|e| {
+        eprintln!("{file} can't be read, keeping it as {file}.bad: {e}");
+        let _ = std::fs::rename(&path, dir.join(format!("{file}.bad")));
+    })
+    .ok()
+}
+
+/// Replace a file in the data directory in one step, so a crash or a full disk
+/// leaves the old one. Best-effort.
+pub(crate) fn write(dir: &Path, file: &str, data: &[u8]) {
+    let _ = std::fs::create_dir_all(dir);
+    let tmp = dir.join(format!("{file}.tmp"));
+    if std::fs::write(&tmp, data).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(file));
+    }
 }
 
 impl Store for FileStore {
@@ -58,19 +86,12 @@ impl Store for FileStore {
     }
 
     fn save_settings(&self, settings: serde_json::Value) {
-        let data = {
-            let mut values = self.values.lock().unwrap();
-            values.clear();
-            values.insert("settings".to_string(), settings);
-            serde_json::to_vec_pretty(&*values)
-        };
-        let (Some(dir), Ok(data)) = (&self.dir, data) else {
-            return;
-        };
-        let _ = std::fs::create_dir_all(dir);
-        let tmp = dir.join(format!("{FILE}.tmp"));
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join(FILE));
+        // Held while writing: two saves at once would share the temp file.
+        let mut values = self.values.lock().unwrap();
+        values.clear();
+        values.insert("settings".to_string(), settings);
+        if let (Some(dir), Ok(data)) = (&self.dir, serde_json::to_vec_pretty(&*values)) {
+            write(dir, FILE, &data);
         }
     }
 

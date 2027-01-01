@@ -3,19 +3,19 @@
 
 use std::path::Path;
 
+use crate::file_store;
+
 const FILE: &str = "history.json";
 
 /// The saved history, or `None` when there is none or it can't be read.
 pub fn load(dir: &Path) -> Option<Vec<String>> {
-    let data = std::fs::read_to_string(dir.join(FILE)).ok()?;
-    serde_json::from_str(&data).ok()
+    file_store::read_json(dir, FILE)
 }
 
 /// Best-effort: a failed write keeps the history in memory only.
 pub fn save(dir: &Path, history: &[String]) {
-    let _ = std::fs::create_dir_all(dir);
-    if let Ok(data) = serde_json::to_string(history) {
-        let _ = std::fs::write(dir.join(FILE), data);
+    if let Ok(data) = serde_json::to_vec(history) {
+        file_store::write(dir, FILE, &data);
     }
 }
 

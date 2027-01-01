@@ -106,6 +106,8 @@ impl Engine {
         }
     }
 
+    /// Once loaded, call this with the settings still locked, or an older copy
+    /// could be written over a newer one.
     fn persist_settings(&self, settings: &Settings) {
         self.store.save_settings(serde_json::json!(settings));
     }
@@ -139,26 +141,24 @@ impl Engine {
                 crate::validate_base_url(&srv.url)?;
             }
         }
-        {
-            let cur = self.settings.lock().unwrap();
-            for srv in &mut settings.stt_servers {
-                merge_server(srv, &cur.stt_servers);
-            }
-            for srv in &mut settings.llm_servers {
-                merge_server(srv, &cur.llm_servers);
-            }
-            // An empty prompt falls back to the built-in default rather than
-            // persisting a blank system prompt.
-            if settings.postprocess_prompt.trim().is_empty() {
-                settings.postprocess_prompt = default_postprocess_prompt();
-            }
+        let mut cur = self.settings.lock().unwrap();
+        for srv in &mut settings.stt_servers {
+            merge_server(srv, &cur.stt_servers);
+        }
+        for srv in &mut settings.llm_servers {
+            merge_server(srv, &cur.llm_servers);
+        }
+        // An empty prompt falls back to the built-in default rather than
+        // persisting a blank system prompt.
+        if settings.postprocess_prompt.trim().is_empty() {
+            settings.postprocess_prompt = default_postprocess_prompt();
         }
         settings.normalize();
         self.persist_settings(&settings);
-        if !settings.stt_on_device() {
+        *cur = settings;
+        if !cur.stt_on_device() {
             self.device.unload();
         }
-        *self.settings.lock().unwrap() = settings;
         Ok(())
     }
 
@@ -193,21 +193,13 @@ impl Engine {
         if role == Role::Llm {
             *self.cleanup_models.lock().unwrap() = status.cleanup_models.clone();
         }
-        let changed = {
-            let mut s = self.settings.lock().unwrap();
-            let srv = servers_mut(&mut s, role)
-                .iter_mut()
-                .find(|srv| srv.id == id && srv.url == server.url);
-            match srv {
-                Some(srv) if srv.kind != Some(status.kind) => {
-                    srv.kind = Some(status.kind);
-                    Some(s.clone())
-                }
-                _ => None,
-            }
-        };
-        if let Some(settings) = changed {
-            self.persist_settings(&settings);
+        let mut s = self.settings.lock().unwrap();
+        let srv = servers_mut(&mut s, role)
+            .iter_mut()
+            .find(|srv| srv.id == id && srv.url == server.url);
+        if let Some(srv) = srv.filter(|srv| srv.kind != Some(status.kind)) {
+            srv.kind = Some(status.kind);
+            self.persist_settings(&s);
         }
         Ok(status)
     }
@@ -248,12 +240,11 @@ impl Engine {
     /// dictation on it (a mic is usually switched because the current one
     /// isn't hearing anything, so the text so far is dropped).
     pub async fn switch_mic(self: &Arc<Self>, id: Option<String>) -> Result<(), String> {
-        let settings = {
+        {
             let mut s = self.settings.lock().unwrap();
             s.input_device = id.clone();
-            s.clone()
-        };
-        self.persist_settings(&settings);
+            self.persist_settings(&s);
+        }
         self.events.emit(Event::InputDeviceChanged(id));
 
         let running = {
