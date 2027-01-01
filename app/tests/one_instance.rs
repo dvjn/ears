@@ -1,6 +1,6 @@
 //! A launch while ears is running, or still starting, must reach it, not start
 //! a second one: both would record, and type everything twice.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
 
-/// A user of its own, as far as ears can tell: with no sound, no tray, and no
-/// display unless one is given.
+/// A user of its own, as far as ears can tell. On Linux, also one with no sound,
+/// no tray, and no display unless one is given.
 struct User(PathBuf);
 
 impl User {
@@ -77,7 +77,7 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// A display that accepts the connection and never answers, which holds the
-/// start at the point where the windowing opens.
+/// start at the point where the windowing opens. macOS doesn't use it.
 fn stuck_display() -> (TcpListener, String) {
     (100..400)
         .find_map(|n| {
@@ -110,11 +110,11 @@ fn a_command_reaches_the_running_ears() {
     });
     assert!(user.listening());
     assert!(user.ears(None).arg("toggle").status().unwrap().success());
-    // There is no microphone here, so the dictation it starts says so.
+    // The dictation it starts says whether it could open a microphone.
     let started = Instant::now();
     let mut seen = Vec::new();
     while let Ok(line) = lines.recv_timeout(WAIT.saturating_sub(started.elapsed())) {
-        if line.contains("opening the microphone failed") {
+        if line.starts_with("[live]") {
             return;
         }
         seen.push(line);
