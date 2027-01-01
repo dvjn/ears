@@ -124,4 +124,56 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn an_unreadable_file_is_kept_aside() {
+        let dir = temp_dir("store-bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = r#"{"settings": {"stt_servers": [{"api_key": "secret"},]}}"#;
+        std::fs::write(dir.join(FILE), broken).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let private = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(dir.join(FILE), private).unwrap();
+        }
+        let store = FileStore::in_dir(Some(dir.clone()));
+        assert_eq!(store.get("settings"), None);
+        store.save_settings(json!({ "auto_copy": false }));
+        let kept = dir.join("settings.json.bad");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), broken);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&kept).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "it holds API keys");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_at_the_same_time_keep_the_file_whole() {
+        let dir = temp_dir("store-race");
+        let store = FileStore::in_dir(Some(dir.clone()));
+        store.save_settings(json!({}));
+        std::thread::scope(|s| {
+            let writers: Vec<_> = (1..=4)
+                .map(|n| {
+                    let store = &store;
+                    s.spawn(move || {
+                        for _ in 0..50 {
+                            store.save_settings(json!("x".repeat(n * 50_000)));
+                        }
+                    })
+                })
+                .collect();
+            while !writers.iter().all(|w| w.is_finished()) {
+                if let Ok(data) = std::fs::read(dir.join(FILE)) {
+                    let parsed = serde_json::from_slice::<serde_json::Value>(&data);
+                    assert!(parsed.is_ok(), "{} broken bytes", data.len());
+                }
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

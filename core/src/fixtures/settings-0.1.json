@@ -1,0 +1,11 @@
+{
+  "api_key": "sk-old",
+  "auto_copy": false,
+  "auto_type": true,
+  "base_url": "https://api.openai.com/v1",
+  "history_limit": 25,
+  "language": null,
+  "max_duration_secs": 90,
+  "model": "whisper-1",
+  "silence_stop_secs": 2
+}

@@ -691,4 +691,36 @@ mod tests {
         assert_eq!(a.kind, None);
         assert_eq!(a.model, "");
     }
+
+    #[test]
+    fn a_value_that_does_not_fit_falls_back_alone() {
+        let s = Settings::from_stored(json!({
+            "stt_servers": [
+                { "id": "a", "url": "http://a/v1", "api_key": "ka", "kind": "future" },
+                { "id": "b", "url": "http://b/v1", "api_key": "kb", "kind": "ears" },
+            ],
+            "stt_selected": "b",
+            "llm_servers": [{ "id": "c", "api_key": "kc", "model": 7 }],
+            "screenshot_method": "future",
+            "history_limit": "20",
+            "auto_type": true,
+        }));
+        assert_eq!(s.stt_servers.len(), 2);
+        assert_eq!(s.stt_servers[0].api_key, "ka");
+        assert_eq!(s.stt_servers[0].kind, None);
+        assert_eq!(s.stt_server().api_key, "kb");
+        assert_eq!(s.stt_server().kind, Some(ProviderKind::Ears));
+        assert_eq!(s.llm_server().api_key, "kc");
+        assert_eq!(s.llm_server().model, "");
+        assert_eq!(s.screenshot_method, CaptureMethod::Auto);
+        assert_eq!(s.history_limit, default_history_limit());
+        assert!(s.auto_type);
+
+        // The same for the fields of 0.2 to 0.4.
+        let mut old = flat_file("https://a/v1", "openai", "https://b/v1");
+        old["llm_model"] = json!(null);
+        let s = Settings::from_stored(old);
+        assert_eq!(s.stt_server().api_key, "sk-stt");
+        assert_eq!(s.llm_server().url, "https://b/v1");
+    }
 }

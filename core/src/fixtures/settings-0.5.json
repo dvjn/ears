@@ -1,0 +1,45 @@
+{
+  "settings": {
+    "auto_copy": false,
+    "auto_type": true,
+    "cleanup_enabled": true,
+    "history_limit": 25,
+    "input_device": "pulseaudio:alsa_input.usb-Blue_Yeti",
+    "language": null,
+    "llm_selected": "migrated",
+    "llm_servers": [
+      {
+        "api_key": "sk-llm",
+        "id": "migrated",
+        "kind": "openai",
+        "model": "gpt-4o-mini",
+        "name": "llm.example",
+        "url": "https://llm.example/v1"
+      }
+    ],
+    "max_duration_secs": 90,
+    "postprocess_prompt": "fix it",
+    "postprocess_use_screenshot": true,
+    "screenshot_method": "grim",
+    "silence_stop_secs": 2,
+    "stt_selected": "s1767222000000",
+    "stt_servers": [
+      {
+        "api_key": "",
+        "id": "local",
+        "kind": null,
+        "model": "",
+        "name": "This computer",
+        "url": "http://localhost:13278/v1"
+      },
+      {
+        "api_key": "sk-old",
+        "id": "s1767222000000",
+        "kind": "openai",
+        "model": "whisper-1",
+        "name": "OpenAI",
+        "url": "https://api.openai.com/v1"
+      }
+    ]
+  }
+}
