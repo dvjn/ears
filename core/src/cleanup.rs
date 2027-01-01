@@ -135,7 +135,8 @@ fn request_body(
 /// follows a dictated command or refuses instead of cleaning up; those replies
 /// are mostly new words. Corrected names and filler removal stay within the
 /// allowance. A reply that is mostly new words only passes for a dictation of a
-/// few words, where it can be one misheard name.
+/// few words, where it can be one misheard name, or in a script without spaces,
+/// where a "word" here is a whole phrase.
 fn resembles(transcript: &str, reply: &str) -> bool {
     fn words(s: &str) -> Vec<String> {
         s.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
@@ -143,13 +144,38 @@ fn resembles(transcript: &str, reply: &str) -> bool {
             .map(|w| w.to_lowercase().replace(['\'', '\u{2019}'], ""))
             .collect()
     }
-    let source: std::collections::HashSet<String> = words(transcript).into_iter().collect();
+    let source = words(transcript);
     let reply = words(reply);
     if reply.is_empty() {
         return source.is_empty();
     }
-    let new = reply.iter().filter(|w| !source.contains(*w)).count();
-    new <= 2.max(reply.len() * 3 / 10) && (new * 2 <= reply.len() || source.len() <= 4)
+    let new = reply.iter().filter(|w| !spoken(&source, w)).count();
+    new <= 2.max(reply.len() * 3 / 10)
+        && (new * 2 <= reply.len() || source.len() <= 4 || transcript.contains(unspaced))
+}
+
+/// Whether the word was dictated: as it is, as several words written together
+/// ("get user name" as "getUserName"), or possibly as a number.
+fn spoken(source: &[String], word: &str) -> bool {
+    word.contains(|c: char| c.is_ascii_digit())
+        || (0..source.len()).any(|i| {
+            let mut rest = word;
+            for part in &source[i..] {
+                match rest.strip_prefix(part.as_str()) {
+                    Some("") => return true,
+                    Some(after) if !part.is_empty() => rest = after,
+                    _ => return false,
+                }
+            }
+            false
+        })
+}
+
+/// Chinese, Japanese, Thai, Lao, Burmese and Khmer, written without spaces.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+        | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')
 }
 
 #[cfg(test)]

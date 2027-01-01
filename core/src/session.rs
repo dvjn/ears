@@ -564,8 +564,12 @@ async fn preview_utterances(
             Err(e) => {
                 events.emit(Event::LiveError(e.to_string()));
                 // Stopped, and the server isn't answering: go on to the final
-                // pass instead of timing out once per utterance left.
-                if queue.is_closed() {
+                // pass instead of timing out once per utterance left. After an
+                // error it did answer with, the rest may still work.
+                let dead = e
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(|e| e.is_timeout() || e.is_connect());
+                if dead && queue.is_closed() {
                     return;
                 }
             }

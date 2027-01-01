@@ -58,7 +58,7 @@ impl LinearResampler {
 /// Stream 16 kHz audio from `audio` to ears-stt until the channel closes, then
 /// wait briefly for the server's final words. Sets `connected` once the
 /// websocket is up so the caller can skip its per-utterance batch preview;
-/// on any failure it stays false and the batch preview carries on.
+/// while it isn't up, or once sending fails, the batch preview carries on.
 pub async fn run(
     events: Arc<dyn EventSink>,
     config: ApiConfig,
@@ -150,6 +150,8 @@ pub async fn run(
         let send = tx.send(Message::Binary(bytes.into()));
         taken = matches!(tokio::time::timeout(SEND_TIMEOUT, send).await, Ok(Ok(())));
         if !taken {
+            // The rest gets its preview from a request per utterance.
+            connected.store(false, Ordering::Release);
             break;
         }
     }
