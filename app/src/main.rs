@@ -92,8 +92,11 @@ fn main() {
     let engine = Engine::new(host.clone(), host.clone(), host.clone());
     engine.load();
 
-    gpui_kit::application()
-        .with_assets(ui::Assets)
+    let app = gpui_kit::application();
+    // macOS doesn't start an app that is already running: opening it again, or
+    // clicking it in the Dock, arrives here instead of at `single::listen`.
+    app.on_reopen(ui::main::show_main);
+    app.with_assets(ui::Assets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
