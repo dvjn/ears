@@ -308,3 +308,38 @@ fn the_overlay_renders(cx: &mut TestAppContext) {
     vcx.update(|_, cx| state.update(cx, |e, cx| e.apply(Event::Phase(Phase::Transcribing), cx)));
     draw(vcx);
 }
+
+#[gpui_kit::test]
+fn an_overlay_closed_while_opening_does_not_stay(cx: &mut TestAppContext) {
+    let (state, _rx) = setup(cx);
+    cx.update(|cx| {
+        crate::ui::overlay::open(cx);
+        crate::ui::overlay::close(cx);
+    });
+    cx.run_until_parked();
+    assert!(state.read_with(cx, |e, _| e.overlay.is_none() && !e.overlay_opening));
+    assert!(cx.windows().is_empty());
+
+    // Opening twice makes one window, and it closes again.
+    cx.update(|cx| {
+        crate::ui::overlay::open(cx);
+        crate::ui::overlay::open(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    cx.update(crate::ui::overlay::close);
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn showing_the_main_window_twice_opens_one(cx: &mut TestAppContext) {
+    let (state, _rx) = setup(cx);
+    cx.update(|cx| {
+        crate::ui::main::show_main(cx);
+        crate::ui::main::show_main(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert!(state.read_with(cx, |e, _| e.main_window.is_some() && !e.main_opening));
+}

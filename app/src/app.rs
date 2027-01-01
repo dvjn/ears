@@ -156,7 +156,13 @@ pub struct Ears {
     ticker: Option<Task<()>>,
     pub tray: Option<Tray>,
     pub main_window: Option<AnyWindowHandle>,
+    /// The main window is being opened: windows open asynchronously.
+    pub main_opening: bool,
     pub overlay: Option<AnyWindowHandle>,
+    pub overlay_opening: bool,
+    /// Whether the overlay should be up. It can be closed while it is still
+    /// opening, and then goes away as soon as it exists.
+    pub overlay_wanted: bool,
 }
 
 struct EarsGlobal(Entity<Ears>);
@@ -212,7 +218,10 @@ impl Ears {
             ticker: None,
             tray: None,
             main_window: None,
+            main_opening: false,
             overlay: None,
+            overlay_opening: false,
+            overlay_wanted: false,
         });
         cx.set_global(EarsGlobal(entity.clone()));
         entity

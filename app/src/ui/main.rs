@@ -232,6 +232,9 @@ pub fn show_main(cx: &mut App) {
     {
         return;
     }
+    if state.update(cx, |e, _| std::mem::replace(&mut e.main_opening, true)) {
+        return;
+    }
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -248,10 +251,18 @@ pub fn show_main(cx: &mut App) {
         window_min_size: Some(size(px(360.), px(380.))),
         ..Default::default()
     };
-    match gpui_kit::open_window(opts, cx, |window, cx| {
+    let window = gpui_kit::open_window(opts, cx, |window, cx| {
         cx.new(|cx| MainView::new(window, cx))
-    }) {
-        Ok((handle, _)) => state.update(cx, |e, _| e.main_window = Some(handle)),
-        Err(err) => eprintln!("main window: {err:#}"),
-    }
+    });
+    cx.spawn(async move |cx| {
+        let res = window.await;
+        state.update(cx, |e, _| {
+            e.main_opening = false;
+            match res {
+                Ok((handle, _)) => e.main_window = Some(handle),
+                Err(err) => eprintln!("main window: {err:#}"),
+            }
+        });
+    })
+    .detach();
 }

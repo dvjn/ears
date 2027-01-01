@@ -63,9 +63,13 @@ fn bottom_center(cx: &App) -> Bounds<Pixels> {
 
 pub fn open(cx: &mut App) {
     let state = ears(cx);
+    state.update(cx, |e, _| e.overlay_wanted = true);
     if let Some(h) = state.read(cx).overlay
         && h.update(cx, |_, _, _| ()).is_ok()
     {
+        return;
+    }
+    if state.update(cx, |e, _| std::mem::replace(&mut e.overlay_opening, true)) {
         return;
     }
     let build = |window: &mut Window, cx: &mut App| {
@@ -77,16 +81,31 @@ pub fn open(cx: &mut App) {
         cx.new(Overlay::new)
     };
     let bounds = bottom_center(cx);
-    let res = open_window(cx, bounds, build);
-    match res {
-        Ok(h) => state.update(cx, |e, _| e.overlay = Some(h.into())),
-        Err(err) => eprintln!("overlay: {err:#}"),
-    }
+    cx.spawn(async move |cx| {
+        let res = open_window(cx, bounds, build).await;
+        cx.update(|cx| {
+            let wanted = state.update(cx, |e, _| {
+                e.overlay_opening = false;
+                e.overlay_wanted
+            });
+            match res {
+                Ok(h) => {
+                    state.update(cx, |e, _| e.overlay = Some(h.into()));
+                    // Closed while it was opening.
+                    if !wanted {
+                        close(cx);
+                    }
+                }
+                Err(err) => eprintln!("overlay: {err:#}"),
+            }
+        });
+    })
+    .detach();
 }
 
 #[cfg(target_os = "linux")]
-fn open_window(
-    cx: &mut App,
+async fn open_window(
+    cx: &mut AsyncApp,
     bounds: Bounds<Pixels>,
     build: impl Fn(&mut Window, &mut App) -> Entity<Overlay> + Copy + 'static,
 ) -> Result<WindowHandle<Overlay>> {
@@ -94,7 +113,7 @@ fn open_window(
     let xdg = std::env::var("EARS_OVERLAY").as_deref() == Ok("xdg")
         || std::env::var_os("WAYLAND_DISPLAY").is_none();
     if xdg {
-        return cx.open_window(options(WindowKind::PopUp, bounds), build);
+        return popup(cx, bounds, build).await;
     }
     let layer = WindowKind::LayerShell(LayerShellOptions {
         namespace: "ears-live".into(),
@@ -104,24 +123,41 @@ fn open_window(
         keyboard_interactivity: KeyboardInteractivity::None,
         ..Default::default()
     });
-    cx.open_window(options(layer, bounds), build)
-        .or_else(|err| {
+    match cx
+        .update(|cx| cx.open_window(options(layer, bounds), build))
+        .await
+    {
+        Ok(h) => Ok(h),
+        Err(err) => {
             eprintln!("overlay: layer-shell failed ({err:#}), using a pop-up window");
-            cx.open_window(options(WindowKind::PopUp, bounds), build)
-        })
+            popup(cx, bounds, build).await
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_window(
-    cx: &mut App,
+async fn open_window(
+    cx: &mut AsyncApp,
     bounds: Bounds<Pixels>,
     build: impl Fn(&mut Window, &mut App) -> Entity<Overlay> + Copy + 'static,
 ) -> Result<WindowHandle<Overlay>> {
-    cx.open_window(options(WindowKind::PopUp, bounds), build)
+    popup(cx, bounds, build).await
+}
+
+async fn popup(
+    cx: &mut AsyncApp,
+    bounds: Bounds<Pixels>,
+    build: impl Fn(&mut Window, &mut App) -> Entity<Overlay> + Copy + 'static,
+) -> Result<WindowHandle<Overlay>> {
+    cx.update(|cx| cx.open_window(options(WindowKind::PopUp, bounds), build))
+        .await
 }
 
 pub fn close(cx: &mut App) {
-    let handle = ears(cx).update(cx, |e, _| e.overlay.take());
+    let handle = ears(cx).update(cx, |e, _| {
+        e.overlay_wanted = false;
+        e.overlay.take()
+    });
     if let Some(h) = handle {
         // Deferred: when the overlay's own stop button leads here, the
         // overlay window is mid-dispatch and can't be updated yet.
