@@ -230,9 +230,14 @@ fn banner(
             } else {
                 &e.error
             };
+            let check = if e.settings.stt_on_device() {
+                "Open settings"
+            } else {
+                "Check connection"
+            };
             (
                 format!("{name}: {msg}"),
-                btn("banner-a", "Check connection", BtnKind::Primary, p).on_click(act(|e, cx| {
+                btn("banner-a", check, BtnKind::Primary, p).on_click(act(|e, cx| {
                     e.open_settings(Pane::Stt, cx);
                     e.check(Role::Stt, cx);
                 })),

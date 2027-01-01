@@ -59,6 +59,10 @@ impl Server {
 
 pub const LOCAL_NAME: &str = "This computer";
 
+/// `stt_selected` for transcription inside the app. It is not in the server
+/// list: it has nothing to configure and can't be removed.
+pub const DEVICE_ID: &str = "device";
+
 /// A name for a server migrated from a single URL: "This computer" for the
 /// local ears service, otherwise the host.
 pub fn server_name(url: &str, local_url: &str) -> String {
@@ -268,7 +272,7 @@ impl Settings {
             if servers.is_empty() {
                 *servers = vec![Server::local(local_url)];
             }
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = std::collections::HashSet::from([DEVICE_ID.to_string()]);
             let mut next = 0;
             for srv in servers.iter_mut() {
                 if srv.id.is_empty() || seen.contains(&srv.id) {
@@ -283,12 +287,30 @@ impl Settings {
                 *selected = servers[0].id.clone();
             }
         }
+        let on_device = self.stt_on_device();
         fix(&mut self.stt_servers, &mut self.stt_selected, EARS_STT_URL);
+        if on_device {
+            self.stt_selected = DEVICE_ID.into();
+        }
         fix(&mut self.llm_servers, &mut self.llm_selected, EARS_LLM_URL);
     }
 
-    /// The transcription server in use.
+    /// Transcription runs inside the app, with no server.
+    pub fn stt_on_device(&self) -> bool {
+        self.stt_selected == DEVICE_ID
+    }
+
+    /// The transcription server in use; on this device, a nameplate with no
+    /// URL or model.
     pub fn stt_server(&self) -> &Server {
+        static DEVICE: std::sync::OnceLock<Server> = std::sync::OnceLock::new();
+        if self.stt_on_device() {
+            return DEVICE.get_or_init(|| Server {
+                id: DEVICE_ID.into(),
+                name: "This device".into(),
+                ..Server::default()
+            });
+        }
         selected(&self.stt_servers, &self.stt_selected)
     }
 
@@ -407,6 +429,31 @@ pub fn merge_server(new: &mut Server, cur: &[Server]) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn this_device_stays_selected_beside_the_servers() {
+        let s = Settings::from_stored(json!({
+            "stt_servers": [{ "id": "a", "name": "gpu", "url": "http://gpu:13278/v1" }],
+            "stt_selected": "device",
+            "llm_selected": "device",
+        }));
+        assert!(s.stt_on_device());
+        assert_eq!(s.stt_server().name, "This device");
+        assert_eq!(s.stt_servers.len(), 1);
+        assert_eq!(s.stt_servers[0].id, "a");
+        // Clean-up has no such option.
+        assert_ne!(s.llm_selected, DEVICE_ID);
+        assert!(!Settings::default().stt_on_device());
+    }
+
+    #[test]
+    fn a_server_cannot_take_the_device_id() {
+        let s = Settings::from_stored(json!({
+            "stt_servers": [{ "id": "device", "name": "gpu", "url": "http://gpu:13278/v1" }],
+        }));
+        assert_ne!(s.stt_servers[0].id, DEVICE_ID);
+        assert!(!s.stt_on_device());
+    }
 
     /// A settings file as 0.4.0 wrote it.
     fn flat_file(stt_url: &str, llm_provider: &str, llm_url: &str) -> serde_json::Value {

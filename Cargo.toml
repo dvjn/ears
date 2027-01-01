@@ -1,6 +1,7 @@
 [workspace]
 members = ["app", "core", "stt", "llm"]
 resolver = "3"
+exclude = ["vendor/tinyasr"]
 
 # Sized for the app: GPUI compiles its whole UI stack into the binary.
 [profile.release]
@@ -38,9 +39,17 @@ opt-level = 3
 [profile.release.package.ocrs]
 opt-level = 3
 
-# OCR is unusably slow unoptimized; keep it fast in debug builds too.
+# Transcription on this device.
+[profile.release.package.tinyasr]
+opt-level = 3
+
+# OCR and transcription are unusably slow unoptimized; keep them fast in debug
+# builds too.
 [profile.dev.package.rten]
 opt-level = 3
 
 [profile.dev.package.ocrs]
+opt-level = 3
+
+[profile.dev.package.tinyasr]
 opt-level = 3

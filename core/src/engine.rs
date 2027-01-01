@@ -12,7 +12,7 @@ use crate::settings::{
     default_postprocess_prompt, merge_server, migrate_flat_settings, settings_view, ProviderKind,
     Server, Settings,
 };
-use crate::{history, typing, Event, EventSink, Phase, Shell, Store, TranscriptionError};
+use crate::{history, local, typing, Event, EventSink, Phase, Shell, Store, TranscriptionError};
 
 enum RecordingState {
     Idle,
@@ -35,6 +35,8 @@ pub struct Engine {
     /// Clean-up models the provider marked cleanup-tuned at the last check.
     cleanup_models: Mutex<Vec<String>>,
     settings: Mutex<Settings>,
+    /// The transcription models on this device, while they are in use.
+    device: local::Device,
     last_result: Mutex<Option<String>>,
     history: Mutex<Vec<String>>,
     events: Arc<dyn EventSink>,
@@ -52,6 +54,7 @@ impl Engine {
             recording: Mutex::new(RecordingState::Idle),
             cleanup_models: Mutex::new(Vec::new()),
             settings: Mutex::new(Settings::default()),
+            device: local::Device::default(),
             last_result: Mutex::new(None),
             history: Mutex::new(Vec::new()),
             events,
@@ -152,7 +155,22 @@ impl Engine {
         }
         settings.normalize();
         self.persist_settings(&settings);
+        if !settings.stt_on_device() {
+            self.device.unload();
+        }
         *self.settings.lock().unwrap() = settings;
+        Ok(())
+    }
+
+    /// Get transcription on this device ready: download its models if they
+    /// aren't here yet, and load them.
+    pub async fn prepare_device(&self) -> Result<(), String> {
+        let dir = self.store.data_dir();
+        self.device.prepare(dir.as_deref()).await?;
+        // Another choice may have been made while this was downloading.
+        if !self.settings.lock().unwrap().stt_on_device() {
+            self.device.unload();
+        }
         Ok(())
     }
 
@@ -295,6 +313,7 @@ impl Engine {
             language: s.language.clone(),
             stream: srv.kind_or_guess() == ProviderKind::Ears,
             input_device: s.input_device.clone(),
+            device: None,
         }
     }
 
@@ -329,8 +348,20 @@ impl Engine {
     }
 
     async fn start_live(self: &Arc<Self>) -> anyhow::Result<()> {
-        let config = self.api_config();
-        if config.base_url.is_empty() {
+        let mut config = self.api_config();
+        let on_device = self.settings.lock().unwrap().stt_on_device();
+        if on_device {
+            match self.device.load(self.store.data_dir().as_deref()).await {
+                Ok(models) => config.device = Some(models),
+                Err(e) => {
+                    self.set_idle();
+                    self.events
+                        .emit(Event::TranscriptionError(TranscriptionError::Failed(e)));
+                    return Ok(());
+                }
+            }
+        }
+        if !on_device && config.base_url.is_empty() {
             self.set_idle();
             self.events
                 .emit(Event::TranscriptionError(TranscriptionError::Failed(
@@ -339,7 +370,7 @@ impl Engine {
             return Ok(());
         }
         // ears-stt on localhost may run without a key; any other provider needs one.
-        let keyless_ok = config.stream;
+        let keyless_ok = config.stream || on_device;
         if config.api_key.is_empty() && !keyless_ok {
             self.set_idle();
             self.events.emit(Event::NoApiKey);

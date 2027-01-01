@@ -683,6 +683,9 @@ impl Ears {
         let srv = self.selected_server(role).clone();
         self.check_seq[ix] += 1;
         let seq = self.check_seq[ix];
+        if role == Role::Stt && self.settings.stt_on_device() {
+            return self.prepare_device(seq, cx);
+        }
         if srv.url.is_empty() {
             self.status[ix] = RoleStatus::new(StatusKind::Warn, "Enter a server URL");
             cx.notify();
@@ -746,6 +749,32 @@ impl Ears {
                         e.status[ix] = RoleStatus::new(kind, msg);
                     }
                 }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Get transcription on this device ready, downloading its model the
+    /// first time.
+    fn prepare_device(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let ix = role_index(Role::Stt);
+        self.status[ix] = RoleStatus::new(
+            StatusKind::Busy,
+            "Getting the speech model (35 MB, first time only)…",
+        );
+        cx.notify();
+        let engine = self.engine.clone();
+        self.spawn_core(
+            cx,
+            async move { engine.prepare_device().await },
+            move |e, result, cx| {
+                if e.check_seq[ix] != seq {
+                    return;
+                }
+                e.status[ix] = match result {
+                    Ok(()) => RoleStatus::new(StatusKind::Ok, "Ready · live preview"),
+                    Err(msg) => RoleStatus::new(StatusKind::Err, msg),
+                };
                 cx.notify();
             },
         );

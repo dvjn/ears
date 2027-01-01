@@ -37,7 +37,27 @@ fn encode_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     buf
 }
 
-pub(crate) async fn transcribe_wav(
+/// Transcribe 16 kHz mono audio where the settings say: on this device, or
+/// with the server.
+pub(crate) async fn transcribe(
+    samples_16k: Vec<f32>,
+    config: &ApiConfig,
+    timeout: Option<Duration>,
+) -> Result<String> {
+    match &config.device {
+        // No timeout: it can't hang on a network, only take longer on a
+        // slow machine.
+        Some(models) => {
+            let models = models.clone();
+            tokio::task::spawn_blocking(move || crate::local::transcribe(&models, &samples_16k))
+                .await
+                .map_err(|e| anyhow!("transcription stopped: {e}"))?
+        }
+        None => transcribe_wav(&samples_16k, config, timeout).await,
+    }
+}
+
+async fn transcribe_wav(
     samples_16k: &[f32],
     config: &ApiConfig,
     timeout: Option<Duration>,

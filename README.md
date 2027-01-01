@@ -4,7 +4,8 @@ voice dictation for linux, macos and windows. press a hotkey, speak, and what
 you said is copied to the clipboard or typed at the cursor.
 
 the speech-to-text runs where you choose: on your own gpu machine with the
-bundled servers, or on any openai-compatible api.
+bundled servers, on any openai-compatible api, or inside the app with no
+server at all.
 
 - live preview while you talk
 - one accurate pass over the whole recording for the final text
@@ -30,7 +31,7 @@ optional.
   transcripts. it speaks the openai api too.
 
 the servers are released for linux x86_64 only, as static binaries that use
-the gpu through vulkan. so there are two ways to run ears:
+the gpu through vulkan. so there are three ways to run ears:
 
 - **with your own servers**: run ears-stt (and ears-llm, if you want
   clean-up) on one linux gpu machine. the app on that machine finds them at
@@ -38,6 +39,10 @@ the gpu through vulkan. so there are two ways to run ears:
   reach them over the network.
 - **with a hosted api**: skip the servers and give the app the url and key
   of any openai-compatible api.
+- **on this device**: no server and no key. a small english model
+  ([tinyasr](https://github.com/dkaraush/tinyasr)) runs on the cpu inside the
+  app, on every os. it is less accurate than the larger whisper models and can
+  miss very short phrases.
 
 ## get started
 
@@ -144,8 +149,11 @@ start ears. it has no window at first, only a tray icon.
 - **your own server**: [install ears-stt](#the-servers) on a linux gpu
   machine.
 - **a hosted api**: have its base url and api key ready.
+- **this device**: nothing to prepare. choose **this device** in the
+  transcription settings; the model (35 mb) downloads the first time, and
+  dictation works offline after that.
 
-then choose settings in the tray menu. in the settings tab, the first
+for a server, choose settings in the tray menu. in the settings tab, the first
 **provider** is for transcription:
 
 | | provider | base url | api key |

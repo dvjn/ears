@@ -283,6 +283,36 @@ fn every_view_renders(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn this_device_is_an_option_beside_the_servers(cx: &mut TestAppContext) {
+    let (state, _rx) = setup(cx);
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| MainView::new(window, cx));
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let servers = state.read_with(vcx, |e, _| e.settings.stt_servers.clone());
+    vcx.update(|_, cx| {
+        state.update(cx, |e, cx| {
+            e.open_settings(Pane::Stt, cx);
+            e.select_server(ears_core::Role::Stt, ears_core::DEVICE_ID, cx);
+        })
+    });
+    draw(vcx);
+    state.read_with(vcx, |e, _| {
+        assert!(e.settings.stt_on_device());
+        assert!(e.engine.settings().stt_on_device());
+        assert_eq!(e.settings.stt_servers, servers, "the servers stay");
+    });
+    // Back to a server.
+    vcx.update(|_, cx| {
+        state.update(cx, |e, cx| {
+            e.select_server(ears_core::Role::Stt, &servers[0].id, cx)
+        })
+    });
+    draw(vcx);
+    assert!(!state.read_with(vcx, |e, _| e.settings.stt_on_device()));
+}
+
+#[gpui_kit::test]
 fn the_overlay_renders(cx: &mut TestAppContext) {
     let (state, _rx) = setup(cx);
     let (_view, vcx) = cx.add_window_view(|_, cx| Overlay::new(cx));

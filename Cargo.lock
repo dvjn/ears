@@ -2019,6 +2019,7 @@ dependencies = [
  "cpal",
  "dirs 7.0.0",
  "enigo",
+ "flate2",
  "futures-util",
  "image",
  "ocrs",
@@ -2027,6 +2028,8 @@ dependencies = [
  "rubato",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "tinyasr",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "xcap",
@@ -8683,6 +8686,10 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"

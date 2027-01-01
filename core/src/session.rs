@@ -1,4 +1,4 @@
-// Live dictation over the STANDARD OpenAI-compatible /v1/audio/transcriptions
+// Live dictation, on this device (see local.rs) or over the STANDARD OpenAI-compatible /v1/audio/transcriptions
 // endpoint, with ears-stt's streaming websocket as a better live preview when
 // the provider is an ears service (see stream.rs).
 //
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::stream::LinearResampler;
-use crate::transcribe::{resample_to_16k, transcribe_wav, TARGET_RATE};
+use crate::transcribe::{resample_to_16k, transcribe, TARGET_RATE};
 use crate::{Event, EventSink};
 
 // VAD tuning (milliseconds).
@@ -54,6 +54,9 @@ pub struct ApiConfig {
     pub stream: bool,
     /// Microphone id (see mics.rs); `None` uses the system default.
     pub input_device: Option<String>,
+    /// Transcribe with these models on this device; the server fields above
+    /// are unused then.
+    pub device: Option<Arc<tinyasr::Models>>,
 }
 
 /// Outcome of finishing a live session. Distinguishing these lets the UI report
@@ -167,7 +170,7 @@ impl Session {
         // Bound the final pass more tightly than per-utterance requests: the UI
         // is pinned in `Transcribing` until this returns, so a slow endpoint
         // shouldn't hold it for the full client timeout.
-        match transcribe_wav(&samples, &config, Some(Duration::from_secs(15))).await {
+        match transcribe(samples, &config, Some(Duration::from_secs(15))).await {
             Ok(text) if !text.trim().is_empty() => FinalTranscript::Text(text.trim().to_string()),
             Ok(_) => preview(),
             // Surface the error only if we have nothing better to show.
@@ -308,9 +311,17 @@ pub fn start(config: ApiConfig, events: Arc<dyn EventSink>) -> Result<Session> {
     let last_activity = Arc::new(Mutex::new(Instant::now()));
     let had_speech = Arc::new(AtomicBool::new(false));
 
-    // ears-stt live preview: a second copy of the audio goes to the websocket.
-    let streaming = Arc::new(AtomicBool::new(false));
-    let (stream_tx, stream_task) = if config.stream {
+    // Streaming live preview: a second copy of the audio goes to the model on
+    // this device or to ears-stt's websocket.
+    let streaming = Arc::new(AtomicBool::new(config.device.is_some()));
+    let (stream_tx, stream_task) = if let Some(models) = config.device.clone() {
+        let (stx, srx) = unbounded_channel::<Vec<f32>>();
+        let (events, committed) = (events.clone(), committed.clone());
+        let task = tokio::task::spawn_blocking(move || {
+            crate::local::live(&models, &*events, srx, &committed)
+        });
+        (Some(stx), Some(task))
+    } else if config.stream {
         let (stx, srx) = unbounded_channel::<Vec<f32>>();
         let task = tokio::spawn(crate::stream::run(
             events.clone(),
@@ -539,7 +550,7 @@ async fn finalize_segment(
         _ => return,
     };
 
-    match transcribe_wav(&samples, config, None).await {
+    match transcribe(samples, config, None).await {
         Ok(text) if !text.trim().is_empty() => {
             let full = {
                 let mut c = committed.lock().unwrap();

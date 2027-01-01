@@ -2,7 +2,7 @@
 // Every change saves at once; text fields commit on Enter or when they lose
 // focus, like the web UI's change events.
 
-use ears_core::{CaptureMethod, Role};
+use ears_core::{CaptureMethod, DEVICE_ID, Role};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
@@ -350,6 +350,71 @@ fn status_line(e: &Ears, role: Role, p: &Palette) -> impl IntoElement {
         )
 }
 
+/// The refresh button beside a status line.
+fn recheck(role: Role, tag: &'static str, p: &Palette) -> impl IntoElement {
+    icon_btn((tag, 2000usize), "ears/refresh.svg", 14., false, p)
+        .border_1()
+        .border_color(p.line)
+        .bg(p.bg)
+        .on_click(act(move |e, cx| e.check(role, cx)))
+}
+
+/// Transcription inside the app, listed after the servers. It has nothing to
+/// configure and can't be removed.
+fn device_item(e: &Ears, p: &Palette) -> impl IntoElement {
+    let on = e.settings.stt_on_device();
+    let accent = p.accent;
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .border_b_1()
+        .border_color(p.line)
+        .when(on, |d| d.bg(if p.dark { p.raised } else { p.accent_soft }))
+        .child(
+            div()
+                .id("stt-device")
+                .group("sl-device")
+                .h(px(40.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(12.))
+                .cursor_pointer()
+                .on_click(act(|e, cx| e.select_server(Role::Stt, DEVICE_ID, cx)))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .group_hover("sl-device", move |s| s.text_color(accent))
+                        .child("This device"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .text_color(p.faint)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child("no server, English only"),
+                ),
+        )
+        .when(on, |d| {
+            d.child(
+                div()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(status_line(e, Role::Stt, p))
+                    .child(recheck(Role::Stt, "stt-device-check", p)),
+            )
+        })
+}
+
 fn server_list(e: &Ears, role: Role, inputs: &ServerInputs, p: &Palette) -> impl IntoElement {
     let servers = e.servers(role).to_vec();
     let selected = e.selected_server(role).id.clone();
@@ -448,20 +513,15 @@ fn server_list(e: &Ears, role: Role, inputs: &ServerInputs, p: &Palette) -> impl
                             .gap(px(8.))
                             .pt(px(4.))
                             .child(status_line(e, role, p))
-                            .child(
-                                icon_btn((tag, 2000usize), "ears/refresh.svg", 14., false, p)
-                                    .border_1()
-                                    .border_color(p.line)
-                                    .bg(p.bg)
-                                    .on_click(act(move |e, cx| e.check(role, cx))),
-                            ),
+                            .child(recheck(role, tag, p)),
                     ),
             );
         }
         item
     });
     let raised = p.raised;
-    card(p).children(items).child(
+    let device = (role == Role::Stt).then(|| device_item(e, p));
+    card(p).children(items).children(device).child(
         div()
             .id((tag, 3000usize))
             .h(px(38.))
@@ -543,22 +603,30 @@ fn stt_pane(
     if let Some(r) = model_row(e, Role::Stt, p, view, open_menu, None) {
         grp = grp.child(r).child(rule(p));
     }
-    grp = grp.child(row("Language", None, p).child(dropdown(
-        "lang",
-        &languages,
-        &current,
-        px(236.),
-        open_menu == Some("lang"),
-        true,
-        p,
-        move |_, cx| MainView::toggle_menu(&tv, "lang", cx),
-        move |v, _, cx| {
-            MainView::close_menu(&pv, cx);
-            ears(cx).update(cx, |e, cx| {
-                e.edit(cx, |s| s.language = (v != "auto").then_some(v));
-            });
-        },
-    )));
+    grp = if e.settings.stt_on_device() {
+        // The saved language stays for the servers.
+        grp.child(
+            row("Language", None, p)
+                .child(div().text_size(px(12.5)).text_color(p.dim).child("English")),
+        )
+    } else {
+        grp.child(row("Language", None, p).child(dropdown(
+            "lang",
+            &languages,
+            &current,
+            px(236.),
+            open_menu == Some("lang"),
+            true,
+            p,
+            move |_, cx| MainView::toggle_menu(&tv, "lang", cx),
+            move |v, _, cx| {
+                MainView::close_menu(&pv, cx);
+                ears(cx).update(cx, |e, cx| {
+                    e.edit(cx, |s| s.language = (v != "auto").then_some(v));
+                });
+            },
+        )))
+    };
     div()
         .flex()
         .flex_col()

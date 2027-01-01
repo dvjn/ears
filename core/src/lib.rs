@@ -22,6 +22,7 @@ mod engine;
 mod file_store;
 mod history;
 mod http;
+mod local;
 pub mod mics;
 mod ocr;
 pub mod providers;
@@ -37,7 +38,7 @@ pub use engine::{Engine, Status};
 pub use file_store::{default_data_dir, FileStore, APP_ID};
 pub use http::validate_base_url;
 pub use providers::{ProviderStatus, Role};
-pub use settings::{CaptureMethod, ProviderKind, Server, Settings};
+pub use settings::{CaptureMethod, ProviderKind, Server, Settings, DEVICE_ID};
 
 /// What the recording is doing, as the UI shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +130,6 @@ pub trait Store: Send + Sync + 'static {
     fn get(&self, key: &str) -> Option<serde_json::Value>;
     /// Replace the whole settings store with `settings` under `"settings"`.
     fn save_settings(&self, settings: serde_json::Value);
-    /// The app's data directory (history, OCR models).
+    /// The app's data directory (history, downloaded models).
     fn data_dir(&self) -> Option<PathBuf>;
 }
