@@ -275,3 +275,5 @@ Check 'no crashes' {
     if ($c) { throw $c[0].Message } else { 'none' }
 }
 Get-Content $results | Add-Content ($env:GITHUB_STEP_SUMMARY)
+# Otherwise the last program's exit code becomes the step's.
+exit 0
