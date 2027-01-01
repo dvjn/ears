@@ -122,6 +122,14 @@ jobs:
           FORMATS: ${{ matrix.formats }}
         run: mise run package
 
+      - name: Check the app's signature
+        # macOS calls a downloaded app with a broken one damaged.
+        if: runner.os == 'macOS'
+        run: |
+          yes | PAGER=cat hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" target/packager/*.dmg > /dev/null
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/dmg/ears.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+
       - name: Package the rpm
         if: matrix.platform == 'ubuntu-22.04'
         run: mise run package-rpm
