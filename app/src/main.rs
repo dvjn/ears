@@ -72,6 +72,10 @@ fn main() {
             Command::Show => TrayMsg::Show,
         });
     }) {
+        // Another launch may have got there first.
+        if single::forward(command) {
+            return;
+        }
         eprintln!("single instance: {err}");
     }
 

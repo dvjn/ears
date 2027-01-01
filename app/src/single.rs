@@ -46,7 +46,8 @@ pub fn forward(command: Command) -> bool {
 }
 
 /// Become the instance: commands from later launches go to `on_command`,
-/// from a thread of their own. Fails when the socket can't be bound.
+/// from a thread of their own. Fails when the socket can't be bound, as when
+/// another instance has it.
 pub fn listen(on_command: impl Fn(Command) + Send + 'static) -> std::io::Result<()> {
     imp::listen(move |conn| {
         let mut line = String::new();
@@ -60,8 +61,10 @@ pub fn listen(on_command: impl Fn(Command) + Send + 'static) -> std::io::Result<
 
 #[cfg(unix)]
 mod imp {
+    use std::io::ErrorKind;
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     fn path() -> PathBuf {
         // Per user: the runtime dir on Linux, the per-user temp dir on macOS.
@@ -76,11 +79,26 @@ mod imp {
         UnixStream::connect(path())
     }
 
+    fn answers(path: &Path) -> bool {
+        (0..5).any(|_| {
+            UnixStream::connect(path).is_ok() || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        })
+    }
+
     pub fn listen(handle: impl Fn(UnixStream) + Send + 'static) -> std::io::Result<()> {
         let path = path();
-        // Nobody answered on it (see `forward`), so it's left from a crash.
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
+        let listener = match UnixListener::bind(&path) {
+            // Nobody answers on it, so it's left from a crash. Another instance
+            // may have just made it, and answer in a moment.
+            Err(e) if e.kind() == ErrorKind::AddrInUse && !answers(&path) => {
+                let _ = std::fs::remove_file(&path);
+                UnixListener::bind(&path)
+            }
+            bound => bound,
+        }?;
         std::thread::Builder::new()
             .name("ears-instance".into())
             .spawn(move || {
