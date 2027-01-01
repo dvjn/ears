@@ -12,6 +12,7 @@ struct EarsTray {
 }
 
 type Update = Box<dyn FnOnce(&mut EarsTray) + Send>;
+type Activate = Box<dyn Fn(&mut EarsTray, Option<String>) + Send>;
 
 /// The running tray. Updates go to a thread of their own: ksni's
 /// `Handle::update` blocks on the tray's D-Bus thread.
@@ -102,13 +103,13 @@ impl ksni::Tray for EarsTray {
         }
     }
     // Left click.
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         let _ = self.tx.try_send(TrayMsg::Toggle);
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
-        let send = |msg: TrayMsg| -> Box<dyn Fn(&mut Self) + Send> {
-            Box::new(move |t: &mut Self| {
+        let send = |msg: TrayMsg| -> Activate {
+            Box::new(move |t: &mut Self, _xdg_token| {
                 let _ = t.tx.try_send(msg);
             })
         };

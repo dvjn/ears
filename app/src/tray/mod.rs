@@ -40,8 +40,10 @@ pub fn last_result_label(text: &str) -> String {
 /// RGBA pixels of a tray PNG.
 #[allow(dead_code)] // not every platform's tray decodes the PNGs itself
 pub fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-    let mut reader = png::Decoder::new(bytes).read_info().expect("tray png");
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .expect("tray png");
+    let mut buf = vec![0; reader.output_buffer_size().expect("tray png size")];
     let info = reader.next_frame(&mut buf).expect("tray png frame");
     assert_eq!(
         info.color_type,

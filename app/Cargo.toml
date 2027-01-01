@@ -19,15 +19,15 @@ async-channel = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 arboard = { version = "3.6", features = ["wayland-data-control"] }
 notify-rust = "4"
-png = "0.17"
+png = "0.18"
 serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The tray over D-Bus (StatusNotifierItem), on its own thread.
-ksni = { version = "=0.3.8", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "=0.4.0", default-features = false, features = ["blocking", "zruntime"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-tray-icon = "0.25"
+tray-icon = "0.29"
 
 [target.'cfg(windows)'.dependencies]
 interprocess = "2"

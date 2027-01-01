@@ -1,6 +1,8 @@
 // macOS and Windows: tray-icon, created and updated on the main thread (GPUI
 // runs the platform's event loop there, which the tray needs).
 
+use std::sync::Arc;
+
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -17,7 +19,6 @@ const RECORDING_ICON: &[u8] = include_bytes!("../../icons-tray/recording-templat
 const IDLE_ICON: &[u8] = include_bytes!("../../icons-tray/idle.png");
 #[cfg(not(target_os = "macos"))]
 const RECORDING_ICON: &[u8] = include_bytes!("../../icons-tray/recording.png");
-const TEMPLATE: bool = cfg!(target_os = "macos");
 
 pub struct Tray {
     icon: TrayIcon,
@@ -28,6 +29,20 @@ pub struct Tray {
 fn icon(bytes: &[u8]) -> Option<Icon> {
     let (w, h, rgba) = decode_png(bytes);
     Icon::from_rgba(rgba, w, h).ok()
+}
+
+fn with_icon(builder: TrayIconBuilder, icon: Icon) -> TrayIconBuilder {
+    #[cfg(target_os = "macos")]
+    return builder.with_icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    return builder.with_icon(icon);
+}
+
+fn set_icon(tray: &TrayIcon, icon: Option<Icon>) -> tray_icon::Result<()> {
+    #[cfg(target_os = "macos")]
+    return tray.set_icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    return tray.set_icon(icon);
 }
 
 impl Tray {
@@ -47,7 +62,7 @@ impl Tray {
         .ok()?;
 
         let menu_tx = tx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             let msg = match event.id.as_ref() {
                 "start" => TrayMsg::Toggle,
                 "open" => TrayMsg::Show,
@@ -55,7 +70,7 @@ impl Tray {
                 _ => return,
             };
             let _ = menu_tx.try_send(msg);
-        }));
+        })));
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -67,9 +82,7 @@ impl Tray {
             }
         }));
 
-        let built = TrayIconBuilder::new()
-            .with_icon(icon(IDLE_ICON)?)
-            .with_icon_as_template(TEMPLATE)
+        let built = with_icon(TrayIconBuilder::new(), icon(IDLE_ICON)?)
             .with_title("ears")
             .with_tooltip(super::IDLE_TOOLTIP)
             .with_menu(Box::new(menu))
@@ -90,8 +103,7 @@ impl Tray {
 
     pub fn set_recording(&self, recording: bool) {
         let bytes = if recording { RECORDING_ICON } else { IDLE_ICON };
-        let _ = self.icon.set_icon(icon(bytes));
-        self.icon.set_icon_as_template(TEMPLATE);
+        let _ = set_icon(&self.icon, icon(bytes));
         let tooltip = if recording {
             super::RECORDING_TOOLTIP
         } else {
