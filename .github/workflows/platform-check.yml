@@ -1,0 +1,74 @@
+name: platform check
+
+# Runs the published macOS and Windows installers through the parts of the
+# release checklist that need no person: install, upgrade, start, tray and
+# window, second launches, dictation through a virtual microphone, uninstall.
+# The results are on the run's summary page, with screenshots as artifacts.
+on:
+  push:
+    branches: [platform-check]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to check (empty is the latest)
+        type: string
+      previous:
+        description: Release to upgrade from (empty is the one before)
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, platform: macos-latest, asset: '*_aarch64.dmg' }
+          - { name: macos-intel, platform: macos-15-intel, asset: '*_x64.dmg' }
+          - { name: windows-msi, platform: windows-latest, asset: '*_en-US.msi' }
+          - { name: windows-setup, platform: windows-latest, asset: '*-setup.exe' }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download the installers and a recording
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ matrix.asset }}
+          TAG: ${{ inputs.tag }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          releases=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')
+          tag=${TAG:-$(head -1 <<< "$releases")}
+          previous=${PREVIOUS:-$(grep -A1 -x "$tag" <<< "$releases" | tail -1)}
+          echo "$previous -> $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release download "$tag" --pattern "$ASSET" --dir new
+          gh release download "$previous" --pattern "$ASSET" --dir previous
+          # Ten seconds of a public domain speech, 16 kHz mono.
+          curl -fsSL -o speech.wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.0/samples/jfk.wav
+          ls -l new previous speech.wav
+
+      - name: Check on macOS
+        if: runner.os == 'macOS'
+        run: bash packaging/check/macos.sh new/* previous/* speech.wav out
+
+      - name: Check on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: packaging/check/windows.ps1 -New (Get-Item new/*).FullName -Prev (Get-Item previous/*).FullName -Speech (Get-Item speech.wav).FullName -Out "$PWD\out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: out
+
+      - name: Fail when a check failed
+        run: '! grep "| FAIL |" out/results.md'

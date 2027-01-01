@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# The platform checklist on a macOS runner, against published installers:
+#   macos.sh <new dmg> <previous dmg> <speech wav> <output dir>
+# Every check is recorded in <output dir>/results.md and the script goes on,
+# so one failure doesn't hide the next. Changes the machine (TCC, audio
+# devices): for throwaway runners only.
+set -uo pipefail
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a CI runner" >&2; exit 1; }
+
+new=$1 prev=$2 speech=$3 out=$4
+here=$(cd "$(dirname "$0")" && pwd)
+app=/Applications/ears.app
+bin=$app/Contents/MacOS/ears
+id=dev.dvjn.ears
+data="$HOME/Library/Application Support/$id"
+mkdir -p "$out"
+echo "| check | result | detail |
+|---|---|---|" > "$out/results.md"
+
+record() { # name, ok|FAIL|info, detail
+  echo "== $1: $2 ${3:-}"
+  echo "| $1 | $2 | $(echo "${3:-}" | tr '\n|' ' /' | cut -c1-400) |" >> "$out/results.md"
+}
+check() { # name, command...
+  local name=$1 got; shift
+  if got=$("$@" 2>&1); then record "$name" ok "$got"; else record "$name" FAIL "$got"; fi
+}
+shot() { screencapture -x "$out/$1.png"; }
+pid() { pgrep -x ears | head -1 | grep .; }
+windows() { /tmp/windows "$(pid)"; }
+has_window() { windows | grep "layer=0 "; }
+running() { ps -o pid=,etime=,command= -p "$(pid)"; }
+wait_for() { # seconds, command...
+  local end=$((SECONDS + $1)); shift
+  until "$@"; do [ $SECONDS -lt $end ] || return 1; sleep 0.5; done
+}
+install_dmg() {
+  local mnt; mnt=$(mktemp -d)
+  hdiutil attach -quiet -nobrowse -mountpoint "$mnt" "$1" || return 1
+  if [ -e "$app" ]; then mv "$app" "$(mktemp -d)/"; fi
+  cp -R "$mnt/ears.app" /Applications/ || return 1
+  ls "$mnt"; hdiutil detach -quiet "$mnt"
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
+}
+launch() { open -a "$app" --stderr "$out/ears.log"; wait_for 15 pid; sleep 4; }
+not_running() { ! pgrep -x ears >/dev/null; }
+quit() { pkill -x ears; wait_for 10 not_running; }
+set_json() { # jq filter over settings.json, while ears isn't running
+  jq "$1" "$data/settings.json" > /tmp/settings.json && cp /tmp/settings.json "$data/settings.json"
+}
+grant() { # TCC service
+  local d
+  for d in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+    sudo sqlite3 "$d" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags) VALUES ('$1', '$id', 0, 2, 3, 1, 0);"
+  done
+}
+history_len() { jq length "$data/history.json" 2>/dev/null || echo 0; }
+longer_history() { [ "$(history_len)" -gt "$1" ]; }
+# Dictate the clip: toggle, play it, and let the silence stop end it.
+dictate() { # name
+  local before player; before=$(history_len)
+  "$bin" toggle; sleep 2
+  afplay "$speech" & player=$!
+  sleep 5; shot "$1-recording"; windows > "$out/$1-windows.txt"
+  check "$1: overlay while recording" grep size=720x200 "$out/$1-windows.txt"
+  wait $player
+  if wait_for 40 longer_history "$before"; then
+    record "$1: text" ok "$(jq -r '.[0]' "$data/history.json")"
+  else
+    record "$1: text" FAIL "$(tail -5 "$out/ears.log")"
+  fi
+  sleep 1; shot "$1-done"
+}
+
+swiftc -o /tmp/windows "$here/windows.swift"
+record "system" info "$(sw_vers -productVersion) $(uname -m), $(csrutil status)"
+touch "$out/ears.log"
+
+# --- The previous release, then its settings ---
+check "previous release installs" install_dmg "$prev"
+launch
+check "previous release runs" running
+quit
+set_json '.settings.auto_type = false | .settings.silence_stop_secs = 4 | .settings.history_limit = 7
+  | .settings.stt_servers[0].name = "Mine" | .settings.stt_servers[0].api_key = "k-123"'
+echo '["an older dictation"]' > "$data/history.json"
+
+# --- Gatekeeper, as for a browser download ---
+check "new release installs over it" install_dmg "$new"
+check "bundle signature valid" codesign --verify --deep --strict --verbose=2 "$app"
+record "signature" info "$(codesign -dvv "$app" 2>&1)"
+record "architecture" info "$(lipo -archs "$bin")"
+mkdir /tmp/quarantined; ditto "$app" /tmp/quarantined/ears.app
+xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" /tmp/quarantined/ears.app
+open /tmp/quarantined/ears.app 2> "$out/quarantine.txt"
+sleep 8; shot quarantined-first-launch
+record "first launch of a browser download" info "$(osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "CoreServicesUIAgent")' 2>&1) $(cat "$out/quarantine.txt")"
+pkill CoreServicesUIAgent; pkill -x ears
+
+# --- Start ---
+launch
+check "starts" running
+sleep 20
+check "stays running" running
+shot started
+/tmp/windows all > "$out/started-windows.txt"
+check "tray icon" grep -iE "layer=25 .*ears" "$out/started-windows.txt"
+check "settings kept" jq -ce '.settings | select(.silence_stop_secs == 4 and .history_limit == 7 and .stt_servers[0].name == "Mine" and .stt_servers[0].api_key == "k-123") | {silence_stop_secs, history_limit, stt_selected}' "$data/settings.json"
+check "history kept" jq -ce 'select(.[0] == "an older dictation")' "$data/history.json"
+
+# --- Second launches ---
+first=$(pid)
+"$bin"; sleep 3
+check "second launch opens the window" has_window
+check "still one instance" test "$(pgrep -x ears | tr '\n' ' ')" = "$first "
+shot main-window
+quit; launch
+open -a "$app"; sleep 3
+check "opening the app again shows the window" has_window
+shot reopened
+quit
+
+# --- A new user: no settings, and the microphone prompt ---
+mv "$data" /tmp/old-data
+launch
+check "settings file created" ls -l "$data/settings.json"
+"$bin" toggle; sleep 5
+shot microphone-prompt
+record "microphone prompt" info "$(osascript -e 'tell application "System Events" to get value of static texts of windows of (processes whose name is "UserNotificationCenter")' 2>&1)"
+osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click (first button of window 1 whose name is "Allow" or name is "OK")'
+sleep 3; shot microphone-allowed
+record "toggle with no audio" info "$(tail -5 "$out/ears.log")"
+quit
+
+# --- Dictation through a virtual microphone ---
+brew install --quiet --cask blackhole-2ch >/dev/null 2>&1
+brew install --quiet switchaudio-osx >/dev/null 2>&1
+sudo killall coreaudiod; sleep 5
+SwitchAudioSource -t input -s "BlackHole 2ch"; SwitchAudioSource -t output -s "BlackHole 2ch"
+osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
+record "audio devices" info "$(SwitchAudioSource -a)"
+grant kTCCServiceMicrophone
+python3 "$here/fake_stt.py" 18080 "$out/server.log" "Hello from the fake server." &
+server=$!
+set_json '.settings.stt_servers[0].url = "http://127.0.0.1:18080/v1" | .settings.stt_servers[0].api_key = "k"
+  | .settings.stt_servers[0].model = "fake-stt" | .settings.stt_servers[0].kind = "openai"'
+launch
+dictate server
+record "server: requests" info "$(cat "$out/server.log")"
+check "server: copied" sh -c 'pbpaste | grep "Hello from the fake server"'
+sleep 15; shot after-notification
+/tmp/windows all > "$out/after-notification.txt"
+quit
+
+# --- Typing into another app ---
+grant kTCCServiceAccessibility
+grant kTCCServicePostEvent
+set_json '.settings.auto_type = true'
+launch
+osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document'
+sleep 2
+dictate typing
+typed=$(osascript -e 'tell application "TextEdit" to get text of document 1')
+check "typing: reached TextEdit" test "$typed" = "Hello from the fake server."
+pkill -x TextEdit
+quit
+kill $server
+
+# --- This device ---
+if grep -qa tinyasr-models "$bin"; then
+  set_json '.settings.stt_selected = "device" | .settings.auto_type = false'
+  launch
+  wait_for 120 test -e "$data/tinyasr-models/silero_vad.onnx"; sleep 5
+  check "device: model downloaded" ls -l "$data/tinyasr-models"
+  dictate device
+  "$bin"; sleep 2; shot device-window
+  quit
+  # No network but local sockets, and the model loaded from disk.
+  sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip))' "$bin" 2>> "$out/ears.log" &
+  sleep 6
+  dictate offline
+
+  # The microphone goes away while recording.
+  before=$(history_len)
+  "$bin" toggle; sleep 2; afplay "$speech" & sleep 4
+  sudo mv /Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver /tmp/; sudo killall coreaudiod
+  sleep 20; shot unplugged
+  record "microphone unplugged mid-dictation" info "history $before -> $(history_len): $(jq -r '.[0]' "$data/history.json"); $(tail -4 "$out/ears.log")"
+  check "unplugged: still running" running
+  quit
+else
+  record "this device" info "not in this release"
+fi
+
+# --- Uninstall: the app goes to the trash, the data stays ---
+mv "$app" ~/.Trash/
+check "uninstalled" test ! -e "$app"
+cp ~/Library/Logs/DiagnosticReports/ears* "$out/" 2>/dev/null
+check "no crash reports" sh -c '! ls ~/Library/Logs/DiagnosticReports | grep -i ears'
+cat "$out/results.md" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
