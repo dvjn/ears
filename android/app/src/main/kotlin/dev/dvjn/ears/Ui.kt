@@ -1,9 +1,6 @@
 package dev.dvjn.ears
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
-import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -11,10 +8,7 @@ import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.net.Uri
-import android.provider.Settings
 import android.view.View
-import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
@@ -52,38 +46,6 @@ fun Context.rounded(color: Int, radius: Int, stroke: Int? = null) = GradientDraw
 /** [background] that shows touches. */
 fun pressable(background: Drawable, ink: Int): Drawable =
     RippleDrawable(ColorStateList.valueOf(ink and 0xFFFFFF or 0x33000000), background, null)
-
-fun Context.label(text: String, size: Float, color: Int) = TextView(this).apply {
-    this.text = text
-    textSize = size
-    setTextColor(color)
-}
-
-fun Context.button(label: String, p: Palette, onClick: () -> Unit) = Button(this).apply {
-    text = label
-    isAllCaps = false
-    stateListAnimator = null
-    setTextColor(p.text)
-    background = pressable(rounded(p.raised, 10), p.text)
-    setPadding(px(16), 0, px(16), 0)
-    setOnClickListener { onClick() }
-}
-
-fun Activity.explain(title: String, why: String, go: String, onGo: () -> Unit) {
-    AlertDialog.Builder(this)
-        .setTitle(title)
-        .setMessage(why)
-        .setPositiveButton(go) { _, _ -> onGo() }
-        .setNegativeButton("Not now", null)
-        .show()
-}
-
-/** Open the app to do what is missing for a dictation: [MainActivity.ALLOW_MIC] or [MainActivity.SET_UP]. */
-fun Context.openEars(action: String) =
-    startActivity(Intent(this, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-
-fun Activity.openAppInfo() =
-    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
 /** A round button with a 24 dp icon, or a larger one; [label] is for screen readers. */
 fun Context.iconButton(icon: Int, label: String, color: Int, ink: Int, large: Boolean = false, onClick: () -> Unit) =

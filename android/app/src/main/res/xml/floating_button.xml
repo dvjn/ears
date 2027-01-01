@@ -7,5 +7,5 @@
     android:accessibilityFlags="flagInputMethodEditor|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:description="@string/floating_button_description"
-    android:settingsActivity="dev.dvjn.ears.MainActivity"
+    android:settingsActivity="dev.dvjn.ears.SettingsActivity"
     android:summary="@string/floating_button_summary" />

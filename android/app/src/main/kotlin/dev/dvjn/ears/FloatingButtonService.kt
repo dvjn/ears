@@ -172,8 +172,8 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     // ---- Dictation ---------------------------------------------------------
 
     private fun start() {
-        if (!dictator.micAllowed()) return openEars(MainActivity.ALLOW_MIC)
-        if (prefs.source() == null) return openEars(MainActivity.SET_UP)
+        if (!dictator.micAllowed()) return open(MainActivity::class.java, MainActivity.ALLOW_MIC)
+        if (prefs.source() == null) return open(SettingsActivity::class.java)
         target = field
         targetApp = editor?.packageName
         main.removeCallbacks(leave)

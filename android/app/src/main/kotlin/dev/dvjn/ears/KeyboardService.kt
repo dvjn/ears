@@ -160,8 +160,8 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
     private fun onMic() {
         when (dictator.state) {
             Dictator.State.Idle -> when {
-                !dictator.micAllowed() -> openEars(MainActivity.ALLOW_MIC)
-                prefs.source() == null -> openEars(MainActivity.SET_UP)
+                !dictator.micAllowed() -> open(MainActivity::class.java, MainActivity.ALLOW_MIC)
+                prefs.source() == null -> open(SettingsActivity::class.java)
                 else -> start()
             }
             Dictator.State.Listening -> dictator.stop()

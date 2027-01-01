@@ -3,6 +3,7 @@ import org.gradle.process.ExecOperations
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val appVersion = "0.7.1" // x-release-please-version
@@ -17,7 +18,9 @@ val coreSources = files(
 
 android {
     namespace = "dev.dvjn.ears"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.dvjn.ears"
@@ -48,6 +51,9 @@ android {
 }
 
 dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.13.1")
     // The generated UniFFI bindings call into the Rust library through JNA.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     testImplementation("junit:junit:4.13.2")

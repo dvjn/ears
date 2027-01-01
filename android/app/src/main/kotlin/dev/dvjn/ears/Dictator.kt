@@ -8,6 +8,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.util.concurrent.Executors
 import kotlin.math.log10
 import uniffi.ears_ffi.Dictation
@@ -17,7 +21,7 @@ import uniffi.ears_ffi.Transcript
 /**
  * Runs a dictation from the microphone to the finished text, for the app, the
  * keyboard and the floating button alike. Use it from the main thread; the
- * listener is called there too.
+ * listener is called there too. What it shows is Compose state.
  */
 class Dictator(private val context: Context, private val listener: Listener) {
     enum class State { Idle, Listening, Working }
@@ -27,7 +31,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
         fun onChanged()
 
         /** How loud the microphone is, 0 to 1. */
-        fun onLevel(level: Float)
+        fun onLevel(level: Float) {}
 
         /**
          * The dictation ended; [state] is Idle again. [text] is what was said,
@@ -36,7 +40,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
         fun onDone(text: String?, note: String?)
     }
 
-    var state = State.Idle
+    var state by mutableStateOf(State.Idle)
         private set
 
     /** What has been heard so far. */
@@ -44,7 +48,11 @@ class Dictator(private val context: Context, private val listener: Listener) {
         get() = listOf(committed, partial).filter { it.isNotBlank() }.joinToString(" ")
 
     /** What to show while listening, before there is a [preview]. */
-    var hint = ""
+    var hint by mutableStateOf("")
+        private set
+
+    /** How loud the microphone is, 0 to 1. */
+    var level by mutableFloatStateOf(0f)
         private set
 
     private val main = Handler(Looper.getMainLooper())
@@ -55,8 +63,8 @@ class Dictator(private val context: Context, private val listener: Listener) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "ears-dictator") }
 
     private var run: Run? = null
-    private var committed = ""
-    private var partial = ""
+    private var committed by mutableStateOf("")
+    private var partial by mutableStateOf("")
 
     /** Why the dictation stopped, when it wasn't the user or a pause. */
     private var reason: String? = null
@@ -79,6 +87,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
         committed = ""
         partial = ""
         reason = null
+        level = 0f
         hint = "Starting the microphone…"
         state = State.Listening
         worker.execute {
@@ -216,7 +225,11 @@ class Dictator(private val context: Context, private val listener: Listener) {
         override fun partial(text: String) = update { partial = text.takeIf { it != "…" } ?: "" }
 
         override fun level(rms: Float) {
-            main.post { if (run === this && state == State.Listening) listener.onLevel(toLevel(rms)) }
+            main.post {
+                if (run !== this || state != State.Listening) return@post
+                level = toLevel(rms)
+                listener.onLevel(level)
+            }
         }
 
         // The final text may still work out, and if not, that error is shown.

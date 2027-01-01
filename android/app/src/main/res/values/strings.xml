@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ears</string>
+    <string name="settings">ears settings</string>
     <string name="keyboard">ears voice keyboard</string>
     <string name="floating_button">ears floating button</string>
     <string name="floating_button_summary">A button next to your keyboard to dictate into any app</string>
