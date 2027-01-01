@@ -61,10 +61,13 @@ pub fn listen(on_command: impl Fn(Command) + Send + 'static) -> std::io::Result<
 
 #[cfg(unix)]
 mod imp {
+    use std::fs::{File, TryLockError};
     use std::io::ErrorKind;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    const LOCK_WAIT: Duration = Duration::from_secs(5);
 
     fn path() -> PathBuf {
         // Per user: the runtime dir on Linux, the per-user temp dir on macOS.
@@ -79,29 +82,44 @@ mod imp {
         UnixStream::connect(path())
     }
 
-    fn answers(path: &Path) -> bool {
-        (0..5).any(|_| {
-            UnixStream::connect(path).is_ok() || {
-                std::thread::sleep(Duration::from_millis(10));
-                false
+    /// An exclusive lock next to the socket, which says who may replace it. The
+    /// system releases it when this process ends, however that happens. `None`
+    /// where files can't be locked: ears starts without it then. Fails when
+    /// another instance has it.
+    fn lock(socket: &Path) -> std::io::Result<Option<File>> {
+        let mut options = File::options();
+        options.create(true).write(true).truncate(false);
+        let Ok(file) = options.open(socket.with_extension("lock")) else {
+            return Ok(None);
+        };
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(TryLockError::Error(_)) => return Ok(None),
+                // Its owner is about to listen, or about to be gone.
+                Err(TryLockError::WouldBlock) => {
+                    if UnixStream::connect(socket).is_ok() || started.elapsed() > LOCK_WAIT {
+                        return Err(ErrorKind::AddrInUse.into());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
-        })
+        }
     }
 
     pub fn listen(handle: impl Fn(UnixStream) + Send + 'static) -> std::io::Result<()> {
         let path = path();
-        let listener = match UnixListener::bind(&path) {
-            // Nobody answers on it, so it's left from a crash. Another instance
-            // may have just made it, and answer in a moment.
-            Err(e) if e.kind() == ErrorKind::AddrInUse && !answers(&path) => {
-                let _ = std::fs::remove_file(&path);
-                UnixListener::bind(&path)
-            }
-            bound => bound,
-        }?;
+        let lock = lock(&path)?;
+        // Every run leaves its socket behind. If nobody answers, it is that.
+        if UnixStream::connect(&path).is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        let listener = UnixListener::bind(&path)?;
         std::thread::Builder::new()
             .name("ears-instance".into())
             .spawn(move || {
+                let _lock = lock; // for as long as ears runs
                 for conn in listener.incoming().flatten() {
                     handle(conn);
                 }
