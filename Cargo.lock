@@ -2000,7 +2000,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "ears-core",
- "fontdb 0.23.0",
+ "fontdb 0.24.0",
  "gpui-kit",
  "interprocess",
  "ksni",
