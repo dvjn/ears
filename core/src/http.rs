@@ -19,6 +19,8 @@ pub fn http_client() -> &'static reqwest::Client {
 /// client at all; one that trusts nobody still reaches http:// servers.
 pub fn client_builder() -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(crate::tls::http_roots());
     if no_certificates() {
         builder.tls_certs_only([])
     } else {
@@ -27,6 +29,9 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 }
 
 fn no_certificates() -> bool {
+    if cfg!(target_os = "android") {
+        return false; // tls.rs brings its own
+    }
     static NONE: OnceLock<bool> = OnceLock::new();
     *NONE.get_or_init(|| {
         let built = reqwest::Client::builder().build();

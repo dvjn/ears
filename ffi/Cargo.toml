@@ -1,0 +1,29 @@
+[package]
+name = "ears-ffi"
+version = "0.6.2"
+edition = "2021"
+description = "Kotlin bindings to ears-core, for the Android app"
+
+[lib]
+name = "ears_ffi"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+# Only for generating the Kotlin bindings: `cargo run --features cli --bin uniffi-bindgen`.
+cli = ["uniffi/cli"]
+
+[dependencies]
+# Without the desktop half: Android records, types and shows things itself.
+ears-core = { path = "../core", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+uniffi = "0.32"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_log-sys = "0.3"
+libc = "0.2"

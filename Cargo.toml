@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "core", "stt", "llm"]
+members = ["app", "core", "ffi", "stt", "llm"]
 resolver = "3"
 exclude = ["vendor/tinyasr"]
 
