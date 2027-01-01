@@ -32,6 +32,7 @@ use crate::{Event, EventSink};
 // VAD tuning (milliseconds).
 const FRAME_MS: f32 = 30.0; // analysis frame size
 const SPEECH_ONSET_MS: f32 = 150.0; // voiced run needed to enter speech
+const VOICE_MS: f32 = 60.0; // voiced run that breaks a silence; a click is shorter
 const UTTERANCE_GAP_MS: f32 = 600.0; // silence run that ends an utterance
 const PREROLL_MS: f32 = 200.0; // audio kept before onset so words aren't clipped
                                // During continuous speech (no pause), force a chunk after this long so the
@@ -472,14 +473,26 @@ async fn run_vad_loop(
             seg.extend_from_slice(&frame);
 
             let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
-            let threshold = noise * 3.0 + 0.005;
+            // The noise estimate follows the quietest frames, during speech too:
+            // down fast, up by about 1.4 dB a second. Averaging would let quiet
+            // speech raise it. Zeros are a microphone still waking up.
+            if rms > 0.0 {
+                noise = if rms < noise {
+                    noise * 0.8 + rms * 0.2
+                } else {
+                    (noise * 1.005).min(rms)
+                };
+            }
+            let threshold = noise * 3.0 + 0.001;
             // Feeds the overlay's waveform, every frame (~33 Hz).
             events.emit(Event::MicLevel(rms));
 
             if rms > threshold {
                 voiced_ms += FRAME_MS;
-                silence_ms = 0.0;
-                *last_activity.lock().unwrap() = Instant::now();
+                if voiced_ms >= VOICE_MS {
+                    silence_ms = 0.0;
+                    *last_activity.lock().unwrap() = Instant::now();
+                }
                 if !in_speech && voiced_ms >= SPEECH_ONSET_MS {
                     in_speech = true;
                     speaking.store(true, Ordering::Release);
@@ -491,9 +504,8 @@ async fn run_vad_loop(
                 silence_ms += FRAME_MS;
                 voiced_ms = 0.0;
                 if !in_speech {
-                    // Adapt the noise floor and keep only a short pre-roll so the
-                    // segment buffer doesn't grow during quiet periods.
-                    noise = noise * 0.95 + rms * 0.05;
+                    // Keep only a short pre-roll so the segment buffer doesn't
+                    // grow during quiet periods.
                     if seg.len() > preroll {
                         let excess = seg.len() - preroll;
                         seg.drain(..excess);
