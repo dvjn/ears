@@ -72,7 +72,8 @@ class DictateView(
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val meter = LevelView(activity, p.rec, p.raised)
-    private val mic: ImageButton = activity.iconButton(84, R.drawable.ic_mic, "Dictate", p.accent, p.accentInk, ::onMic)
+    private val mic: ImageButton = activity.iconButton(R.drawable.ic_mic, "Dictate", p.accent, p.accentInk, large = true, ::onMic)
+        .apply { activity.px(22).let { setPadding(it, it, it, it) } }
 
     init {
         orientation = VERTICAL

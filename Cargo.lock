@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "ears-ffi"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "android_log-sys",
  "ears-core",

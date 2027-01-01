@@ -5,7 +5,7 @@ plugins {
     id("com.android.application")
 }
 
-val appVersion = "0.7.0" // x-release-please-version
+val appVersion = "0.7.1" // x-release-please-version
 val repoRoot = rootProject.projectDir.parentFile
 val coreSources = files(
     "$repoRoot/Cargo.toml",

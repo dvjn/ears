@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -45,19 +46,13 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
         dictator = Dictator(this, this)
     }
 
+    @Suppress("DEPRECATION") // Android 15 and later no longer need these, older ones do.
     override fun onCreateInputView(): View {
         val p = Palette(this)
-        fun key(label: String, description: String, onClick: () -> Unit) = Button(this).apply {
-            text = label
-            contentDescription = description
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            stateListAnimator = null
-            setTextColor(p.text)
-            background = pressable(rounded(p.raised, 8), p.text)
-            setOnClickListener { onClick() }
-        }
+        fun key(icon: Int, label: String, onClick: () -> Unit) =
+            iconButton(icon, label, p.raised, p.text, onClick = onClick)
+                .apply { background = pressable(rounded(p.raised, 8), p.text) }
+        val switch = key(R.drawable.ic_keyboard, "Switch keyboard", ::switchKeyboard)
 
         val status = TailTextView(this, 3).apply {
             setTextColor(p.dim)
@@ -74,16 +69,23 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
         }
         val keys = LinearLayout(this).apply {
             fun add(view: View, weight: Float) =
-                addView(view, LinearLayout.LayoutParams(0, px(46), weight).apply { setMargins(px(3), 0, px(3), 0) })
-            add(key("⌨", "Switch keyboard") { switchKeyboard() }, 1f)
-            add(key("space", "Space") { currentInputConnection?.commitText(" ", 1) }, 2f)
-            add(key("⌫", "Delete") { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) }, 1f)
-            add(key("↵", "Enter") { pressEnter() }, 1f)
+                addView(view, LinearLayout.LayoutParams(0, px(48), weight).apply { setMargins(px(3), 0, px(3), 0) })
+            add(switch, 1f)
+            add(key(R.drawable.ic_space, "Space") { currentInputConnection?.commitText(" ", 1) }, 2f)
+            add(key(R.drawable.ic_backspace, "Delete") { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) }, 1f)
+            add(key(R.drawable.ic_return, "Enter", ::pressEnter), 1f)
         }
 
-        if (Build.VERSION.SDK_INT >= 30) {
+        // The background goes on behind the navigation bar, as Android 15 and later always have it.
+        if (Build.VERSION.SDK_INT >= 30) window.window?.run {
+            setDecorFitsSystemWindows(false)
+            isNavigationBarContrastEnforced = false
+            navigationBarColor = Color.TRANSPARENT
+            attributes = attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
             val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.window?.insetsController?.setSystemBarsAppearance(if (p.dark) 0 else light, light)
+            insetsController?.setSystemBarsAppearance(if (p.dark) 0 else light, light)
         }
 
         statusView = status
@@ -99,15 +101,19 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
             addView(level, LinearLayout.LayoutParams(-1, px(6)).apply { setMargins(px(3), px(8), px(3), px(10)) })
             addView(mic, LinearLayout.LayoutParams(-1, px(56)).apply { setMargins(px(3), 0, px(3), px(8)) })
             addView(keys, LinearLayout.LayoutParams(-1, -2))
-            // Android 15 and later draw the keyboard behind the navigation bar.
-            if (Build.VERSION.SDK_INT >= 35) {
+            if (Build.VERSION.SDK_INT >= 30) {
                 setOnApplyWindowInsetsListener { v, insets ->
-                    val bar = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
-                    if (v.paddingBottom != px(10) + bar.bottom || v.paddingLeft != px(10) + bar.left) {
-                        v.setPadding(px(10) + bar.left, px(10), px(10) + bar.right, px(10) + bar.bottom)
-                        // Insets arrive during a layout, which would miss the new height.
-                        v.post(v::requestLayout)
-                    }
+                    val types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                    val bars = insets.getInsets(types or WindowInsets.Type.tappableElement())
+                    // With gesture navigation Android draws its own buttons to hide and
+                    // switch keyboards down there, and calls that a caption bar. Not
+                    // every version says so, but they are always 48 dp high.
+                    val bottom = if (bars.bottom > 0) maxOf(bars.bottom, px(48)) else 0
+                    switch.visibility =
+                        if (insets.getInsets(WindowInsets.Type.captionBar()).bottom > 0) View.GONE else View.VISIBLE
+                    v.setPadding(px(10) + bars.left, px(10), px(10) + bars.right, px(10) + bottom)
+                    // Insets arrive during a layout, which would miss the new height.
+                    v.post(v::requestLayout)
                     insets
                 }
             }

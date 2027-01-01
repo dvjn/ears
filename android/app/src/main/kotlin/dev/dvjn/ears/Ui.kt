@@ -18,6 +18,7 @@ import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
+import kotlin.math.abs
 
 /** The desktop app's colors, light and dark. */
 class Palette(context: Context) {
@@ -84,12 +85,11 @@ fun Context.openEars(action: String) =
 fun Activity.openAppInfo() =
     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
-/** A round button with an icon, [size] dp wide; [label] is for screen readers. */
-fun Context.iconButton(size: Int, icon: Int, label: String, color: Int, ink: Int, onClick: () -> Unit) =
+/** A round button with a 24 dp icon, or a larger one; [label] is for screen readers. */
+fun Context.iconButton(icon: Int, label: String, color: Int, ink: Int, large: Boolean = false, onClick: () -> Unit) =
     ImageButton(this).apply {
-        val edge = px(size) / 4
-        setPadding(edge, edge, edge, edge)
-        scaleType = ImageView.ScaleType.FIT_CENTER
+        scaleType = ImageView.ScaleType.CENTER
+        if (large) scaleType = ImageView.ScaleType.FIT_CENTER
         show(icon, label, color, ink)
         setOnClickListener { onClick() }
     }
@@ -119,15 +119,20 @@ class TailTextView(context: Context, lines: Int) : TextView(context) {
 class LevelView(context: Context, color: Int, track: Int) : View(context) {
     private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = track }
+    private var level = 0f
     private var shown = 0f
 
-    /** Rises fast, falls slowly; 0 clears it. */
+    /** Moves to [level] over the next frames; 0 clears it. */
     fun show(level: Float) {
-        shown = if (level == 0f || level > shown) level else shown * 0.85f + level * 0.15f
+        this.level = level
+        if (level == 0f) shown = 0f
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
+        // Rises fast, falls slowly.
+        shown += (level - shown) * if (level > shown) 0.4f else 0.1f
+        if (abs(level - shown) > 0.005f) postInvalidateOnAnimation()
         val h = height.toFloat()
         canvas.drawRoundRect(0f, 0f, width.toFloat(), h, h / 2, h / 2, track)
         if (shown > 0.01f) canvas.drawRoundRect(0f, 0f, maxOf(h, width * shown), h, h / 2, h / 2, bar)

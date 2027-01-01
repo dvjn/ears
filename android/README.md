@@ -71,6 +71,9 @@ service can read the screen. this one:
 
 gradle builds the rust library and generates the bindings.
 
+the icons are google's [material symbols](https://fonts.google.com/icons)
+(rounded, filled; apache 2.0). the app icon is the desktop app's.
+
 ## limits
 
 - an http server address sends your speech and the api key unencrypted, so that
