@@ -1,7 +1,7 @@
 // Settings: the server lists, their migration from older files, and what the
 // UI may see of them.
 
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// What a server turned out to be at its last check. `Ears` is ears-stt /
 /// ears-llm (streaming preview, server-side clean-up prompt); `Openai` is any
@@ -200,6 +200,21 @@ struct FlatProviders {
     llm_model: String,
 }
 
+/// Read `v`, leaving out fields with a value that doesn't fit (edited by hand,
+/// or from a newer version): they get their defaults, and the rest is kept.
+fn read_fields<T: DeserializeOwned + Default>(mut v: serde_json::Value) -> T {
+    if let Some(fields) = v.as_object_mut() {
+        fields.retain(|name, value| {
+            let fits = serde_json::from_value::<T>(serde_json::json!({ name: value })).is_ok();
+            if !fits {
+                eprintln!("settings: {name} has an unexpected value, using the default");
+            }
+            fits
+        });
+    }
+    serde_json::from_value(v).unwrap_or_default()
+}
+
 /// The one server a flat provider becomes.
 pub fn migrated_server(
     provider: Option<&str>,
@@ -225,15 +240,23 @@ pub fn migrated_server(
 impl Settings {
     /// Settings from the stored JSON, migrating the flat provider fields of
     /// older versions into server lists.
-    pub fn from_stored(v: serde_json::Value) -> Settings {
+    pub fn from_stored(mut v: serde_json::Value) -> Settings {
+        for list in ["stt_servers", "llm_servers"] {
+            if let Some(servers) = v.get_mut(list).and_then(|l| l.as_array_mut()) {
+                servers.retain(|srv| srv.is_object());
+                for srv in servers {
+                    *srv = serde_json::json!(read_fields::<Server>(srv.take()));
+                }
+            }
+        }
         let has = |k: &str| v.get(k).is_some();
         let (has_stt, has_llm, has_cleanup) = (
             has("stt_servers"),
             has("llm_servers"),
             has("cleanup_enabled"),
         );
-        let flat: FlatProviders = serde_json::from_value(v.clone()).unwrap_or_default();
-        let mut s: Settings = serde_json::from_value(v).unwrap_or_default();
+        let flat: FlatProviders = read_fields(v.clone());
+        let mut s: Settings = read_fields(v);
 
         if !has_stt {
             if let Some(url) = flat.stt_base_url {
@@ -690,5 +713,37 @@ mod tests {
         assert_eq!(a.api_key, "ka");
         assert_eq!(a.kind, None);
         assert_eq!(a.model, "");
+    }
+
+    #[test]
+    fn a_value_that_does_not_fit_falls_back_alone() {
+        let s = Settings::from_stored(json!({
+            "stt_servers": [
+                { "id": "a", "url": "http://a/v1", "api_key": "ka", "kind": "future" },
+                { "id": "b", "url": "http://b/v1", "api_key": "kb", "kind": "ears" },
+            ],
+            "stt_selected": "b",
+            "llm_servers": [{ "id": "c", "api_key": "kc", "model": 7 }],
+            "screenshot_method": "future",
+            "history_limit": "20",
+            "auto_type": true,
+        }));
+        assert_eq!(s.stt_servers.len(), 2);
+        assert_eq!(s.stt_servers[0].api_key, "ka");
+        assert_eq!(s.stt_servers[0].kind, None);
+        assert_eq!(s.stt_server().api_key, "kb");
+        assert_eq!(s.stt_server().kind, Some(ProviderKind::Ears));
+        assert_eq!(s.llm_server().api_key, "kc");
+        assert_eq!(s.llm_server().model, "");
+        assert_eq!(s.screenshot_method, CaptureMethod::Auto);
+        assert_eq!(s.history_limit, default_history_limit());
+        assert!(s.auto_type);
+
+        // The same for the fields of 0.2 to 0.4.
+        let mut old = flat_file("https://a/v1", "openai", "https://b/v1");
+        old["llm_model"] = json!(null);
+        let s = Settings::from_stored(old);
+        assert_eq!(s.stt_server().api_key, "sk-stt");
+        assert_eq!(s.llm_server().url, "https://b/v1");
     }
 }

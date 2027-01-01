@@ -106,6 +106,8 @@ impl Engine {
         }
     }
 
+    /// Once loaded, call this with the settings still locked, or an older copy
+    /// could be written over a newer one.
     fn persist_settings(&self, settings: &Settings) {
         self.store.save_settings(serde_json::json!(settings));
     }
@@ -139,26 +141,24 @@ impl Engine {
                 crate::validate_base_url(&srv.url)?;
             }
         }
-        {
-            let cur = self.settings.lock().unwrap();
-            for srv in &mut settings.stt_servers {
-                merge_server(srv, &cur.stt_servers);
-            }
-            for srv in &mut settings.llm_servers {
-                merge_server(srv, &cur.llm_servers);
-            }
-            // An empty prompt falls back to the built-in default rather than
-            // persisting a blank system prompt.
-            if settings.postprocess_prompt.trim().is_empty() {
-                settings.postprocess_prompt = default_postprocess_prompt();
-            }
+        let mut cur = self.settings.lock().unwrap();
+        for srv in &mut settings.stt_servers {
+            merge_server(srv, &cur.stt_servers);
+        }
+        for srv in &mut settings.llm_servers {
+            merge_server(srv, &cur.llm_servers);
+        }
+        // An empty prompt falls back to the built-in default rather than
+        // persisting a blank system prompt.
+        if settings.postprocess_prompt.trim().is_empty() {
+            settings.postprocess_prompt = default_postprocess_prompt();
         }
         settings.normalize();
         self.persist_settings(&settings);
-        if !settings.stt_on_device() {
+        *cur = settings;
+        if !cur.stt_on_device() {
             self.device.unload();
         }
-        *self.settings.lock().unwrap() = settings;
         Ok(())
     }
 
@@ -193,21 +193,13 @@ impl Engine {
         if role == Role::Llm {
             *self.cleanup_models.lock().unwrap() = status.cleanup_models.clone();
         }
-        let changed = {
-            let mut s = self.settings.lock().unwrap();
-            let srv = servers_mut(&mut s, role)
-                .iter_mut()
-                .find(|srv| srv.id == id && srv.url == server.url);
-            match srv {
-                Some(srv) if srv.kind != Some(status.kind) => {
-                    srv.kind = Some(status.kind);
-                    Some(s.clone())
-                }
-                _ => None,
-            }
-        };
-        if let Some(settings) = changed {
-            self.persist_settings(&settings);
+        let mut s = self.settings.lock().unwrap();
+        let srv = servers_mut(&mut s, role)
+            .iter_mut()
+            .find(|srv| srv.id == id && srv.url == server.url);
+        if let Some(srv) = srv.filter(|srv| srv.kind != Some(status.kind)) {
+            srv.kind = Some(status.kind);
+            self.persist_settings(&s);
         }
         Ok(status)
     }
@@ -239,7 +231,9 @@ impl Engine {
     pub fn clear_history(&self) {
         let mut history = self.history.lock().unwrap();
         history.clear();
-        self.save_history(&history);
+        if let Some(dir) = self.store.data_dir() {
+            history::clear(&dir);
+        }
     }
 
     // ---- Recording ---------------------------------------------------------
@@ -248,12 +242,11 @@ impl Engine {
     /// dictation on it (a mic is usually switched because the current one
     /// isn't hearing anything, so the text so far is dropped).
     pub async fn switch_mic(self: &Arc<Self>, id: Option<String>) -> Result<(), String> {
-        let settings = {
+        {
             let mut s = self.settings.lock().unwrap();
             s.input_device = id.clone();
-            s.clone()
-        };
-        self.persist_settings(&settings);
+            self.persist_settings(&s);
+        }
         self.events.emit(Event::InputDeviceChanged(id));
 
         let running = {
@@ -619,6 +612,7 @@ fn notification(text: &str, copied: bool) -> (&'static str, String) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::mpsc;
 
     /// Records everything the engine does through its seams, in order.
     #[derive(Default)]
@@ -726,6 +720,135 @@ mod tests {
         engine.load();
         assert!(fake.take().is_empty());
         assert!(engine.settings().auto_type);
+    }
+
+    /// Settings files as the releases wrote them, one per format: 0.1, 0.2 to
+    /// 0.4, and 0.5 on.
+    #[test]
+    fn files_of_every_release_load() {
+        let files = [
+            ("0.1", include_str!("fixtures/settings-0.1.json")),
+            ("0.2", include_str!("fixtures/settings-0.2.json")),
+            ("0.5", include_str!("fixtures/settings-0.5.json")),
+        ];
+        for (version, file) in files {
+            let dir = std::env::temp_dir().join(format!("ears-{version}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), file).unwrap();
+            std::fs::write(dir.join("history.json"), r#"["new","old"]"#).unwrap();
+            // Twice: the first load may rewrite the file in the current format.
+            for _ in 0..2 {
+                let fake = Arc::new(Fake::default());
+                let store = Arc::new(crate::FileStore::in_dir(Some(dir.clone())));
+                let engine = Engine::new(fake.clone(), fake, store);
+                engine.load();
+                let s = engine.settings();
+                let stt = s.stt_server();
+                assert_eq!(stt.url, "https://api.openai.com/v1", "{version}");
+                assert_eq!(stt.api_key, "sk-old", "{version}");
+                assert_eq!(stt.model, "whisper-1", "{version}");
+                assert_eq!(stt.kind, Some(ProviderKind::Openai), "{version}");
+                assert_eq!(s.language, None, "{version}");
+                assert_eq!(s.max_duration_secs, 90, "{version}");
+                assert_eq!(s.silence_stop_secs, 2, "{version}");
+                assert!(s.auto_type && !s.auto_copy, "{version}");
+                assert_eq!(s.history_limit, 25, "{version}");
+                assert_eq!(engine.history(), vec!["new", "old"], "{version}");
+                // 0.1 had no clean-up and no choice of microphone.
+                if version != "0.1" {
+                    assert!(s.cleanup_enabled, "{version}");
+                    assert_eq!(s.llm_server().url, "https://llm.example/v1", "{version}");
+                    assert_eq!(s.llm_server().api_key, "sk-llm", "{version}");
+                    assert_eq!(s.llm_server().model, "gpt-4o-mini", "{version}");
+                    assert!(s.postprocess_use_screenshot, "{version}");
+                    assert_eq!(s.postprocess_prompt, "fix it", "{version}");
+                    assert!(s.input_device.unwrap().ends_with("Blue_Yeti"), "{version}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A store whose first save (auto type off) is overtaken by the second, if
+    /// the engine lets that one start.
+    struct SlowStore {
+        saved: Mutex<Vec<serde_json::Value>>,
+        first_started: mpsc::Sender<()>,
+        second_done: (mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>),
+    }
+
+    impl Store for SlowStore {
+        fn get(&self, _key: &str) -> Option<serde_json::Value> {
+            None
+        }
+        fn save_settings(&self, settings: serde_json::Value) {
+            let second = settings["auto_type"] == true;
+            if !second {
+                self.first_started.send(()).unwrap();
+                let second_done = self.second_done.1.lock().unwrap();
+                let _ = second_done.recv_timeout(Duration::from_secs(1));
+            }
+            self.saved.lock().unwrap().push(settings);
+            if second {
+                let _ = self.second_done.0.send(());
+            }
+        }
+        fn data_dir(&self) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_last_save_wins() {
+        let (first_started, started) = mpsc::channel();
+        let (done, second_done) = mpsc::channel();
+        let store = Arc::new(SlowStore {
+            saved: Mutex::default(),
+            first_started,
+            second_done: (done, Mutex::new(second_done)),
+        });
+        let fake = Arc::new(Fake::default());
+        let engine = Engine::new(fake.clone(), fake, store.clone());
+        std::thread::scope(|s| {
+            s.spawn(|| engine.save_settings(Settings::default()).unwrap());
+            started.recv().unwrap();
+            let last = Settings {
+                auto_type: true,
+                ..Settings::default()
+            };
+            engine.save_settings(last).unwrap();
+        });
+        let saved = store.saved.lock().unwrap();
+        assert_eq!(saved.last().unwrap()["auto_type"], true);
+        assert!(engine.settings().auto_type);
+    }
+
+    #[test]
+    fn clearing_the_history_leaves_no_copies() {
+        let dir = std::env::temp_dir().join(format!("ears-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two that can't be read, one after the other.
+        for broken in [r#"["private"#, r#"["also private"#] {
+            std::fs::write(dir.join("history.json"), broken).unwrap();
+            assert_eq!(history::load(&dir), None);
+        }
+        std::fs::write(dir.join("settings.json.bad"), "{").unwrap();
+        let (engine, _) = engine(Fake {
+            dir: Some(dir.clone()),
+            ..Fake::default()
+        });
+        engine.load();
+        engine.clear_history();
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["history.json", "settings.json.bad"]);
+        assert_eq!(history::load(&dir), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
