@@ -2,6 +2,7 @@ package dev.dvjn.ears
 
 import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -22,6 +23,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -54,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -63,9 +66,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import uniffi.ears_ffi.EarsException
+import uniffi.ears_ffi.ServerInfo
 import uniffi.ears_ffi.checkServer
 import uniffi.ears_ffi.coreVersion
 import uniffi.ears_ffi.prepareDevice
@@ -124,35 +132,26 @@ private data class Status(val text: String, val busy: Boolean = false, val faile
 @Composable
 private fun ColumnScope.Transcription(prefs: Prefs) {
     var chosen by remember { mutableStateOf(prefs.transcriber) }
-    // The address and key that are checked: not while they are being typed.
-    var server by remember { mutableStateOf(prefs.serverUrl to prefs.serverKey) }
     var tries by remember { mutableIntStateOf(0) }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var status by remember { mutableStateOf(Status("")) }
 
-    LaunchedEffect(chosen, server, tries) {
+    LaunchedEffect(chosen, tries) {
         status = try {
             when (chosen) {
                 null -> Status("Choose what turns your speech into text.")
                 Prefs.Transcriber.Device -> {
                     status = Status("Getting the speech model (35 MB, once)…", busy = true)
-                    withContext(checks) { prepareDevice(prefs.dataDir) }
+                    checks.async { prepareDevice(prefs.dataDir) }.await()
                     Status("Ready")
                 }
                 Prefs.Transcriber.Server -> {
                     status = Status("Checking…", busy = true)
-                    val (url, key) = server
-                    val info = withContext(checks) {
-                        unloadDevice()
-                        if (url.isEmpty()) null else checkServer(url, key)
-                    }
+                    models = emptyList()
+                    val info = prefs.checkServerAsync().await()
                     if (info == null) {
                         Status("Enter the server's URL")
                     } else {
-                        prefs.serverStreams = info.streaming
-                        if (info.models.isNotEmpty() && prefs.serverModel !in info.models) {
-                            prefs.serverModel = info.models.find { "medium.en" in it } ?: info.models[0]
-                        }
                         models = info.models
                         Status(if (info.streaming) "Connected. Text appears as you speak." else "Connected. Text appears when you pause.")
                     }
@@ -179,7 +178,7 @@ private fun ColumnScope.Transcription(prefs: Prefs) {
         Choice(Prefs.Transcriber.Server, "Server", "ears-stt or an OpenAI-compatible API")
     }
     if (chosen == Prefs.Transcriber.Server) {
-        ServerFields(prefs) { server = it }
+        ServerFields(prefs) { tries++ }
         Picker("Model", models.associateWith { it }, prefs.serverModel, "The server's default") { prefs.serverModel = it }
         Picker("Language", LANGUAGES, prefs.language) { prefs.language = it }
     }
@@ -192,24 +191,61 @@ private fun ColumnScope.Transcription(prefs: Prefs) {
     if (status.failed) TextButton({ tries++ }, INSET) { Text("Check again") }
 }
 
-/** One at a time, in the order they were asked for. */
-private val checks = Dispatchers.IO.limitedParallelism(1)
+/** One at a time, in the order they were asked for, and to the end even if the screen is gone by then. */
+private val checks = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
-/** The key goes to this address, so both are saved and reported only when the user is done with a field. */
+/** Keeps what it finds out. Null without an address. */
+private fun Prefs.checkServerAsync(): Deferred<ServerInfo?> {
+    val url = serverUrl
+    val key = serverKey
+    return checks.async {
+        unloadDevice()
+        if (url.isEmpty()) return@async null
+        val info = checkServer(url, key)
+        if (url == serverUrl) {
+            serverStreams = info.streaming
+            if (info.models.isNotEmpty() && serverModel !in info.models) {
+                serverModel = info.models.find { "medium.en" in it } ?: info.models[0]
+            }
+        }
+        info
+    }
+}
+
+private fun host(url: String) = Uri.parse(url).run { scheme to authority }
+
+/** The key goes to this address, so both are saved and checked only when the user is done with a field. */
 @Composable
-private fun ServerFields(prefs: Prefs, onDone: (Pair<String, String>) -> Unit) {
+private fun ServerFields(prefs: Prefs, onSaved: () -> Unit) {
     val focus = LocalFocusManager.current
     var url by rememberSaveable { mutableStateOf(prefs.serverUrl) }
     val key = remember { TextFieldState(prefs.serverKey) } // Not in the saved state, which Android writes to disk.
-    fun save() {
-        if (url == prefs.serverUrl && key.text == prefs.serverKey) return
-        prefs.serverUrl = url
+    fun save(): Boolean {
+        val address = url.trim()
+        val secret = key.text.trim().toString()
+        if (address == prefs.serverUrl && secret == prefs.serverKey) return false
+        if (address != prefs.serverUrl) {
+            // What is known is about the old address, and the key was given to it alone.
+            prefs.serverModel = ""
+            prefs.serverStreams = false
+            if (prefs.serverUrl.isNotEmpty() && host(address) != host(prefs.serverUrl) && secret == prefs.serverKey) key.clearText()
+        }
+        prefs.serverUrl = address
         prefs.serverKey = key.text.toString()
-        onDone(prefs.serverUrl to prefs.serverKey)
+        onSaved()
+        return true
     }
-    val saving = INSET.fillMaxWidth().onFocusChanged { if (!it.isFocused) save() }
+    // Compose also reports that a field has no focus when it first shows it, and when the window goes.
+    var used by remember { mutableStateOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val saving = INSET.fillMaxWidth().onFocusChanged {
+        if (it.isFocused) used = true else if (used && lifecycle.currentState == Lifecycle.State.RESUMED) save()
+    }
     val activity = LocalActivity.current
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (activity?.isFinishing == true) save() }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        // The check above may not get to run any more.
+        if (activity?.isFinishing == true && save()) prefs.checkServerAsync()
+    }
     OutlinedTextField(
         url,
         { url = it },
@@ -321,7 +357,7 @@ private fun OtherApps(prefs: Prefs, buttonOn: Boolean, keyboardOn: Boolean) {
         AlertDialog(
             onDismissRequest = { explaining = false },
             title = { Text("The floating button needs Accessibility access") },
-            text = { Text(ACCESS, Modifier.verticalScroll(rememberScrollState())) },
+            text = { Text(stringResource(R.string.floating_button_description) + ACCESS, Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { Action("Continue") { show(Settings.ACTION_ACCESSIBILITY_SETTINGS) } },
             dismissButton = {
                 Row {
@@ -333,11 +369,8 @@ private fun OtherApps(prefs: Prefs, buttonOn: Boolean, keyboardOn: Boolean) {
     }
 }
 
-private const val ACCESS = "Android only lets an app insert text into other apps with this access.\n\n" +
-    "ears uses it to see what type of field is selected and where the keyboard is, to show the button, " +
-    "and to insert your text. When it inserts, it reads the text around the cursor and the selected " +
-    "text, only to add a space and to check that yours arrived. It stays away from password fields, and " +
-    "it doesn't keep or send what is on your screen.\n\n" +
+/** Goes on from the service's description, which Android shows in its settings too. */
+private const val ACCESS = "\n\n" +
     "In the next screen, open \"ears floating button\" and turn it on.\n\n" +
     "If Android says the setting is restricted, which it does for apps from outside a store: open App " +
     "info, tap ⋮, then Allow restricted settings, and try again."
