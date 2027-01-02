@@ -73,6 +73,11 @@ class AppDictation(app: Application) : AndroidViewModel(app), Dictator.Listener 
         problem = note
     }
 
+    override fun onFailed(why: String) {
+        text = prefs.lastText
+        problem = why
+    }
+
     override fun onCleared() = dictator.close()
 }
 

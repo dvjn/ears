@@ -283,8 +283,12 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
 
     private fun copy(text: String, note: String?, why: String) {
         copyText(text)
+        onFailed(listOfNotNull(note, why).joinToString(". "))
+    }
+
+    override fun onFailed(why: String) {
         copiedAt = SystemClock.elapsedRealtime()
-        status = listOfNotNull(note, why).joinToString(". ")
+        status = why
         // Android 13 and later hide this, but show that something was copied.
         if (!isInputViewShown) Toast.makeText(this, status, Toast.LENGTH_LONG).show()
     }

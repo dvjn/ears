@@ -92,6 +92,18 @@ async fn transcribe_wav(
     Ok(text.trim().to_string())
 }
 
+/// Why [`transcribe`] failed, without the details of the request.
+pub fn reason(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<reqwest::Error>() {
+        Some(e) if e.is_timeout() => "the server did not answer in time".into(),
+        Some(e) if e.is_decode() => "the server's answer has no transcript".into(),
+        Some(e) => e.status().map_or("can't reach the server".into(), |code| {
+            format!("the server answered {code}")
+        }),
+        None => e.to_string(),
+    }
+}
+
 pub(crate) fn resample_to_16k(samples: Vec<f32>, from_rate: u32) -> Result<Vec<f32>> {
     if from_rate == TARGET_RATE || samples.is_empty() {
         return Ok(samples);

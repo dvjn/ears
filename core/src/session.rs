@@ -76,8 +76,8 @@ pub enum FinalTranscript {
     NoSpeech,
     /// Speech was detected but transcription returned no text.
     NoText,
-    /// Transcription failed and no preview text was available.
-    Error(String),
+    /// The final pass failed. The preview text may have gaps, or be empty.
+    Error(anyhow::Error, String),
 }
 
 pub struct Session {
@@ -253,9 +253,7 @@ impl Session {
         match transcribe(samples, &config, Some(Duration::from_secs(15))).await {
             Ok(text) if !text.trim().is_empty() => FinalTranscript::Text(text.trim().to_string()),
             Ok(_) => preview(),
-            // Surface the error only if we have nothing better to show.
-            Err(e) if committed.is_empty() => FinalTranscript::Error(e.to_string()),
-            Err(_) => FinalTranscript::Text(committed),
+            Err(e) => FinalTranscript::Error(e, committed),
         }
     }
 }
@@ -699,7 +697,7 @@ mod tests {
         }
         let stopped = tokio::time::Instant::now();
         let result = session.shutdown().await;
-        assert!(matches!(result, FinalTranscript::Error(_)));
+        assert!(matches!(result, FinalTranscript::Error(_, _)));
         // One request may have to time out (30 s), then the final pass (15 s).
         let took = stopped.elapsed();
         assert!(took < Duration::from_secs(50), "took {took:?}");
@@ -719,8 +717,8 @@ mod tests {
             hear(&session, 0.001, 800);
         }
         // Stopped before any of them is answered.
-        let FinalTranscript::Text(text) = session.shutdown().await else {
-            panic!("no text");
+        let FinalTranscript::Error(_, text) = session.shutdown().await else {
+            panic!("no error");
         };
         assert_eq!(text, "two three");
     }

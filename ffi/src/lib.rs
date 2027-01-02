@@ -182,7 +182,9 @@ impl Dictation {
             FinalTranscript::Text(text) => Transcript::Text { text },
             FinalTranscript::NoSpeech => Transcript::NoSpeech,
             FinalTranscript::NoText => Transcript::NoText,
-            FinalTranscript::Error(message) => Transcript::Failed { message },
+            FinalTranscript::Error(e, _) => Transcript::Failed {
+                message: ears_core::reason(&e),
+            },
         }
     }
 }

@@ -493,6 +493,8 @@ impl Engine {
 
         let text = match result {
             FinalTranscript::Text(t) => t,
+            // Surface the error only if we have nothing better to show.
+            FinalTranscript::Error(_, t) if !t.is_empty() => t,
             other => {
                 self.set_idle();
                 self.events.emit(Event::Phase(Phase::Idle));
@@ -500,7 +502,7 @@ impl Engine {
                     FinalTranscript::NoSpeech | FinalTranscript::NoText => {
                         TranscriptionError::NoSpeech
                     }
-                    FinalTranscript::Error(e) => TranscriptionError::Failed(e),
+                    FinalTranscript::Error(e, _) => TranscriptionError::Failed(e.to_string()),
                     FinalTranscript::Text(_) => unreachable!(),
                 };
                 self.events.emit(Event::TranscriptionError(err));

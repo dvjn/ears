@@ -23,6 +23,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -231,6 +232,9 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
         tell(note)
         if (text != null) insert(text, note)
     }
+
+    override fun onFailed(why: String) =
+        if (closed) Toast.makeText(this, why, Toast.LENGTH_LONG).show() else tell(why)
 
     private fun tell(text: String?) {
         main.removeCallbacks(dropNotice)

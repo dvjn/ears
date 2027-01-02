@@ -36,6 +36,9 @@ class Dictator(private val context: Context, private val listener: Listener) {
          * as far as it is known; [note] is what to tell the user about it.
          */
         fun onDone(text: String?, note: String?)
+
+        /** It could not be transcribed, as [why] tells the user. What was heard is copied. */
+        fun onFailed(why: String)
     }
 
     var state by mutableStateOf(State.Idle)
@@ -133,10 +136,15 @@ class Dictator(private val context: Context, private val listener: Listener) {
     }
 
     private fun end(result: Transcript) {
-        // Without a final text, what was heard so far is better than nothing.
-        val text = (result as? Transcript.Text)?.text ?: preview.ifEmpty { null }
         run = null
         state = State.Idle
+        if (result is Transcript.Failed) {
+            // Words may be missing, so it doesn't go into the field.
+            if (preview.isEmpty()) return listener.onFailed("Transcription failed: ${result.message}")
+            context.copyText(preview)
+            return listener.onFailed("Transcription failed. Copied what was heard.")
+        }
+        val text = (result as? Transcript.Text)?.text ?: preview.ifEmpty { null }
         listener.onDone(text, listOfNotNull(reason, result.problem()).joinToString(". ").ifEmpty { null })
     }
 
@@ -261,7 +269,6 @@ class Dictator(private val context: Context, private val listener: Listener) {
 
 /** What to tell the user when a dictation brought no text. */
 private fun Transcript.problem(): String? = when (this) {
-    is Transcript.Text -> null
     is Transcript.NoSpeech, is Transcript.NoText -> "No speech detected"
-    is Transcript.Failed -> "Transcription failed: $message"
+    else -> null
 }
