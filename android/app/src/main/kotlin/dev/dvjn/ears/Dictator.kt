@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import uniffi.ears_ffi.Dictation
 import uniffi.ears_ffi.DictationEvents
+import uniffi.ears_ffi.Source
 import uniffi.ears_ffi.Transcript
 
 /**
@@ -33,7 +34,8 @@ class Dictator(private val context: Context, private val listener: Listener) {
 
         /**
          * The dictation ended; [state] is Idle again. [text] is what was said,
-         * as far as it is known; [note] is what to tell the user about it.
+         * as far as it is known; [note] is what to tell the user about it. Both
+         * are null when there is a [failure] to show.
          */
         fun onDone(text: String?, note: String?)
     }
@@ -53,11 +55,19 @@ class Dictator(private val context: Context, private val listener: Listener) {
     var level by mutableFloatStateOf(0f)
         private set
 
+    /** Why the last dictation could not be transcribed, while it can be tried again. What was heard is in [preview]. */
+    var failure by mutableStateOf<String?>(null)
+        private set
+
     private val main = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
     private val prefs = Prefs(context)
 
     private var run: Run? = null
+
+    /** The one behind [failure], which holds the recording: in memory only. */
+    private var failed: Run? = null
+    private var closed = false
     private var committed by mutableStateOf("")
     private var partial by mutableStateOf("")
 
@@ -71,13 +81,14 @@ class Dictator(private val context: Context, private val listener: Listener) {
     fun start(): String? {
         if (state != State.Idle) return null
         if (!micAllowed()) return "Allow the microphone in the ears app"
-        val source = prefs.source() ?: return "Choose what transcribes in the ears app"
+        val source = prefs.source() ?: return NOT_SET_UP
         val run = Run()
         val recorder = Recorder(SAMPLE_RATE, run::push) {
             main.post { if (this.run === run) stop("The microphone stopped working") }
         }
         if (!recorder.start()) return "Couldn't open the microphone"
         run.recorder = recorder
+        discard()
         this.run = run
         committed = ""
         partial = ""
@@ -114,6 +125,32 @@ class Dictator(private val context: Context, private val listener: Listener) {
         }
     }
 
+    /** Transcribe the recording behind [failure] again, as the settings are now. */
+    fun retry() {
+        val run = failed ?: return
+        val source = prefs.source() ?: return run { failure = NOT_SET_UP }
+        failed = null
+        failure = null
+        reason = null
+        this.run = run
+        hint = "Transcribing…"
+        state = State.Working
+        listener.onChanged()
+        run.worker.execute {
+            val result = run.finish(source) ?: return@execute
+            main.post { if (this.run === run) end(result) }
+        }
+    }
+
+    /** Give up on the recording behind [failure]. */
+    fun discard() {
+        val run = failed ?: return
+        run.worker.execute(run::close)
+        failed = null
+        failure = null
+        listener.onChanged()
+    }
+
     /** Throw the dictation away. */
     fun cancel() {
         val run = run ?: return
@@ -125,7 +162,11 @@ class Dictator(private val context: Context, private val listener: Listener) {
     }
 
     /** For good: a running dictation still finishes, and its text is handed over. */
-    fun close() = stop()
+    fun close() {
+        closed = true
+        stop()
+        discard()
+    }
 
     private fun fail(message: String) {
         run?.recorder?.stop()
@@ -133,11 +174,17 @@ class Dictator(private val context: Context, private val listener: Listener) {
     }
 
     private fun end(result: Transcript) {
-        // Without a final text, what was heard so far is better than nothing.
-        val text = (result as? Transcript.Text)?.text ?: preview.ifEmpty { null }
-        run = null
+        val run = run
+        val note = listOfNotNull(reason, result.problem()).joinToString(". ").ifEmpty { null }
+        this.run = null
         state = State.Idle
-        listener.onDone(text, listOfNotNull(reason, result.problem()).joinToString(". ").ifEmpty { null })
+        if (result is Transcript.Failed && run?.dictation != null && !closed) {
+            failed = run
+            failure = note
+            return listener.onDone(null, null)
+        }
+        // Without a final text, what was heard so far is better than nothing.
+        listener.onDone((result as? Transcript.Text)?.text ?: preview.ifEmpty { null }, note)
     }
 
     private inner class Run : DictationEvents {
@@ -147,7 +194,8 @@ class Dictator(private val context: Context, private val listener: Listener) {
         val worker = Dispatchers.IO.limitedParallelism(1).asExecutor()
         var recorder: Recorder? = null
         private val startedAt = SystemClock.elapsedRealtime()
-        private var dictation: Dictation? = null
+        var dictation: Dictation? = null
+            private set
         // What was recorded while the dictation was still starting.
         private val waiting = ArrayList<ByteArray>()
         private val startedInCall = inCall()
@@ -207,8 +255,21 @@ class Dictator(private val context: Context, private val listener: Listener) {
         @Synchronized
         private fun silent(secs: Int) = secs > 0 && dictation?.silentFor(secs.toULong() * 1000UL) == true
 
-        /** Null when the dictation never started, which [fail] reports. */
-        fun finish(): Transcript? = take()?.use { it.finish() }
+        /**
+         * Null when the dictation never started, which [fail] reports. One that
+         * failed is kept, to transcribe it again with another [source].
+         */
+        fun finish(source: Source? = null): Transcript? {
+            val dictation = take() ?: return null
+            val result = if (source == null) dictation.finish() else dictation.retry(source)
+            if (result is Transcript.Failed) keep(dictation) else dictation.close()
+            return result
+        }
+
+        @Synchronized
+        private fun keep(failed: Dictation) {
+            dictation = failed
+        }
 
         fun close() {
             take()?.close()
@@ -245,6 +306,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
 
     private companion object {
         const val TAG = "ears"
+        const val NOT_SET_UP = "Choose what transcribes in the ears app"
         const val SAMPLE_RATE = 16000
         const val WATCH_MS = 300L
         const val MAX_SECS = 120

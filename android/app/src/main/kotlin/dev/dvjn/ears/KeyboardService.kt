@@ -119,16 +119,18 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
                     .then(if (idle) Modifier else Modifier.keepScreenOn()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TailText(
-                    when {
-                        !idle -> dictator.preview.ifEmpty { dictator.hint }
-                        password -> "Not used in password fields"
-                        else -> status
-                    },
-                    news = idle,
-                    lines = if (landscape) 1 else 2,
-                )
-                Level({ dictator.level }, Modifier.fillMaxWidth())
+                if (dictator.failure != null) Failed(dictator, Modifier.fillMaxWidth()) else {
+                    TailText(
+                        when {
+                            !idle -> dictator.preview.ifEmpty { dictator.hint }
+                            password -> "Not used in password fields"
+                            else -> status
+                        },
+                        news = idle,
+                        lines = if (landscape) 1 else 2,
+                    )
+                    Level({ dictator.level }, Modifier.fillMaxWidth())
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -221,7 +223,7 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
             // A text may have been copied after the keyboard closed: say so now.
             if (SystemClock.elapsedRealtime() - copiedAt > COPIED_MS) status = ""
             val ready = dictator.micAllowed() && prefs.source() != null
-            if (status.isEmpty() && prefs.autoStart && ready && takesWords(info.inputType)) {
+            if (status.isEmpty() && dictator.failure == null && prefs.autoStart && ready && takesWords(info.inputType)) {
                 openedAt = SystemClock.elapsedRealtime()
                 start()
             }

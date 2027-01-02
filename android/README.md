@@ -48,9 +48,18 @@ refuses it altogether.
 the button and the keyboard insert only into the field you started in. if you
 go to another field or app, close the keyboard or turn off the screen while
 speaking, or a call comes in, listening ends and what you said is copied
-instead, unless that field is still selected. a field that refuses the text
-leads to a copy too. when listening ends by itself, ears says why. copies are marked as sensitive, so android doesn't show
-them on the screen.
+instead, unless that field is certainly still selected. web pages and some apps
+report every change of field like a refresh of the same one, so a refresh counts
+as a change too. a field that refuses the text leads to a copy as well. when
+listening ends by itself, ears says why. copies are marked as sensitive, so
+android doesn't show them on the screen.
+
+## when transcribing fails
+
+ears keeps the recording and offers "try again", with the settings as they are
+by then, next to what the preview had heard. it is only in memory, and gone when
+it worked, when you discard it or speak again, when you switch to another
+keyboard (for the voice keyboard's), and when android ends ears.
 
 ## what the floating button sees
 

@@ -4,22 +4,27 @@ import android.os.Build
 import android.view.View
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -30,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.setViewTreeLifecycleOwner
@@ -98,6 +104,24 @@ fun MicButton(state: Dictator.State, off: Boolean = false, onClick: () -> Unit) 
                 else -> Symbol(R.drawable.ic_mic, "Dictate")
             }
         }
+    }
+}
+
+/** What can be done about a [Dictator.failure], and as much as is known of what was said. */
+@Composable
+fun Failed(dictator: Dictator, modifier: Modifier = Modifier, heard: String = dictator.preview) = Column(modifier) {
+    if (heard.isNotEmpty()) TailText(heard, news = false)
+    Text(
+        dictator.failure ?: "",
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        MaterialTheme.colorScheme.error,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Row(Modifier.align(Alignment.End)) {
+        TextButton(dictator::discard) { Text("Discard") }
+        FilledTonalButton(dictator::retry) { Text("Try again") }
     }
 }
 

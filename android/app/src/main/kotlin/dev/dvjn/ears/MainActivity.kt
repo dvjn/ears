@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -66,6 +67,8 @@ class AppDictation(app: Application) : AndroidViewModel(app), Dictator.Listener 
     }
 
     override fun onDone(text: String?, note: String?) {
+        // As much as is known can be copied, until it works out.
+        if (dictator.failure != null) this.text = dictator.preview
         if (text != null) {
             this.text = text
             prefs.lastText = text
@@ -165,7 +168,7 @@ fun DictateScreen(dictation: AppDictation, missing: Missing?, onFix: (Missing) -
                     Transcript(dictation, Modifier.weight(1f, fill = false))
                 }
             }
-            Text(
+            if (dictator.failure != null) Failed(dictator, Modifier.padding(vertical = 16.dp).fillMaxWidth(), heard = "") else Text(
                 when (state) {
                     Dictator.State.Idle -> dictation.problem ?: ""
                     Dictator.State.Listening -> "Listening. Tap to stop."
