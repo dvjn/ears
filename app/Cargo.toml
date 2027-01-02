@@ -26,7 +26,7 @@ serde_json = "1"
 # The tray over D-Bus (StatusNotifierItem), on its own thread.
 ksni = { version = "=0.4.0", default-features = false, features = ["blocking", "zruntime"] }
 # Finding a font for GPUI (src/fonts.rs); the versions GPUI's text system uses.
-fontdb = "0.23"
+fontdb = "0.24"
 ttf-parser = "0.25"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
