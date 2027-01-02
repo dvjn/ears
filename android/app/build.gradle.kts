@@ -6,7 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersion = "0.7.1" // x-release-please-version
+val appVersion = "0.7.2" // x-release-please-version
 val repoRoot = rootProject.projectDir.parentFile
 val coreSources = files(
     "$repoRoot/Cargo.toml",
