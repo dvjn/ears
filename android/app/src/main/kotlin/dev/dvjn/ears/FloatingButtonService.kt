@@ -110,10 +110,9 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     /** Counts the fields that were selected, so text never goes to another one than it was meant for. */
     private var field = 0
 
-    /** The field the running dictation is for, and its app. */
+    /** The field the running dictation is for. */
     private var target = 0
-    private var targetApp: String? = null
-    private val leave = Runnable { dictator.stop("Stopped when you left the app") }
+    private val leave = Runnable { dictator.stop("Stopped when the text field changed") }
 
     /** Android has turned the service off. */
     private var closed = false
@@ -156,22 +155,19 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
     }
 
     override fun onCreateInputMethod() = object : InputMethod(this) {
-        override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
-            onField(attribute, same = restarting)
-        }
+        // Nothing tells a restart of the same field from a move to another one in
+        // a web page or a Compose app.
+        override fun onStartInput(attribute: EditorInfo, restarting: Boolean) = onField(attribute)
 
-        override fun onFinishInput() = onField(null, same = false)
+        override fun onFinishInput() = onField(null)
     }
 
-    private fun onField(now: EditorInfo?, same: Boolean) {
+    private fun onField(now: EditorInfo?) {
         editor = now
-        if (!same) {
-            field++
-            // Listening ends soon after the user has left the app, but not in
-            // the moment between two fields.
-            main.removeCallbacks(leave)
-            if (now?.packageName != targetApp) main.postDelayed(leave, LEAVE_MS)
-        }
+        field++
+        // Listening ends soon after, as the user may still be in the middle of a word.
+        main.removeCallbacks(leave)
+        main.postDelayed(leave, LEAVE_MS)
         update()
     }
 
@@ -223,7 +219,6 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
         if (!dictator.micAllowed()) return open(MainActivity::class.java, MainActivity.ALLOW_MIC)
         if (prefs.source() == null) return open(SettingsActivity::class.java)
         target = field
-        targetApp = editor?.packageName
         main.removeCallbacks(leave)
         main.removeCallbacks(dropNotice)
         notice = null

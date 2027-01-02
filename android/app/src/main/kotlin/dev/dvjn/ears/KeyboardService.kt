@@ -70,6 +70,9 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
     /** The field the running dictation is for. */
     private var target = 0
 
+    /** When listening last began by itself, as the keyboard opened. */
+    private var openedAt = -SETTLE_MS
+
     /** What to tell the user about the last dictation. */
     private var status by mutableStateOf("")
     private var copiedAt = 0L
@@ -190,7 +193,16 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        if (!restarting) field++
+        field++
+        if (!restarting) return
+        // Nothing tells a restart of the same field from a move to another one in
+        // a web page or a Compose app. Many also restart a field right after it
+        // is selected, before anyone can have spoken.
+        if (SystemClock.elapsedRealtime() - openedAt < SETTLE_MS && takesWords(attribute.inputType)) {
+            target = field
+        } else {
+            dictator.stop("Stopped when the text field changed")
+        }
     }
 
     override fun onFinishInput() {
@@ -209,13 +221,16 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
             // A text may have been copied after the keyboard closed: say so now.
             if (SystemClock.elapsedRealtime() - copiedAt > COPIED_MS) status = ""
             val ready = dictator.micAllowed() && prefs.source() != null
-            if (status.isEmpty() && prefs.autoStart && ready && takesWords(info.inputType)) start()
+            if (status.isEmpty() && prefs.autoStart && ready && takesWords(info.inputType)) {
+                openedAt = SystemClock.elapsedRealtime()
+                start()
+            }
         }
     }
 
     /** The user closed the keyboard or went elsewhere: what was said so far is kept. */
     override fun onFinishInputView(finishingInput: Boolean) {
-        dictator.stop("Stopped when the keyboard closed")
+        dictator.stop(if (finishingInput) "Stopped when the text field changed" else "Stopped when the keyboard closed")
         super.onFinishInputView(finishingInput)
     }
 
@@ -300,5 +315,6 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
 
     private companion object {
         const val COPIED_MS = 60_000L
+        const val SETTLE_MS = 1000L
     }
 }
