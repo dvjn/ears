@@ -52,7 +52,7 @@ pub use file_store::{default_data_dir, FileStore, APP_ID};
 pub use http::validate_base_url;
 pub use local::Device;
 pub use providers::{ProviderStatus, Role};
-pub use session::{ApiConfig, FinalTranscript, Recording, Session};
+pub use session::{ApiConfig, FinalTranscript, Session};
 pub use settings::{CaptureMethod, ProviderKind, Server, Settings, DEVICE_ID};
 
 /// What the recording is doing, as the UI shows it.

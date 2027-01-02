@@ -80,41 +80,6 @@ pub enum FinalTranscript {
     Error(String),
 }
 
-/// What a session heard, for the final pass, which can be repeated.
-pub struct Recording {
-    samples: Vec<f32>, // at 16 kHz; empty when there was no speech to keep
-    committed: String,
-    had_speech: bool,
-}
-
-impl Recording {
-    /// Transcribe all of it in one pass, as `config` says. An error is only
-    /// about this pass: the live preview may still have brought some text.
-    pub async fn transcribe(&self, config: &ApiConfig) -> Result<FinalTranscript, String> {
-        if !self.samples.is_empty() {
-            // Bound the final pass more tightly than per-utterance requests: the UI
-            // is pinned in `Transcribing` until this returns, so a slow endpoint
-            // shouldn't hold it for the full client timeout.
-            let timeout = Some(Duration::from_secs(15));
-            let text = transcribe(self.samples.clone(), config, timeout)
-                .await
-                .map_err(|e| e.to_string())?;
-            if !text.trim().is_empty() {
-                return Ok(FinalTranscript::Text(text.trim().to_string()));
-            }
-        }
-        // Per-utterance previews are our fallback when the final pass can't
-        // improve on them.
-        Ok(if !self.committed.is_empty() {
-            FinalTranscript::Text(self.committed.clone())
-        } else if self.had_speech {
-            FinalTranscript::NoText
-        } else {
-            FinalTranscript::NoSpeech
-        })
-    }
-}
-
 pub struct Session {
     id: u64,
     stop: Arc<AtomicBool>,
@@ -232,19 +197,7 @@ impl Session {
 
     /// Stop capture, finish pending utterances, then re-transcribe the full
     /// speech in one pass and return the most accurate final transcript.
-    pub async fn shutdown(self) -> FinalTranscript {
-        let config = self.config.clone();
-        let recording = self.end().await;
-        match recording.transcribe(&config).await {
-            Ok(result) => result,
-            // Surface the error only if we have nothing better to show.
-            Err(e) if recording.committed.is_empty() => FinalTranscript::Error(e),
-            Err(_) => FinalTranscript::Text(recording.committed),
-        }
-    }
-
-    /// Stop capture, finish pending utterances, and hand over what was heard.
-    pub async fn end(mut self) -> Recording {
+    pub async fn shutdown(mut self) -> FinalTranscript {
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.capture_thread.take() {
             let _ = tokio::task::spawn_blocking(move || {
@@ -266,16 +219,43 @@ impl Session {
         let committed = self.committed.lock().unwrap().trim().to_string();
         let had_speech = self.had_speech.load(Ordering::Acquire);
 
+        // Per-utterance previews are our fallback when the final pass can't
+        // improve on them.
+        let preview = || {
+            if committed.is_empty() {
+                if had_speech {
+                    FinalTranscript::NoText
+                } else {
+                    FinalTranscript::NoSpeech
+                }
+            } else {
+                FinalTranscript::Text(committed.clone())
+            }
+        };
+
+        if speech.is_empty() {
+            return preview();
+        }
+
+        let config = self.config.clone();
         let sr = self.sample_rate;
-        let samples = tokio::task::spawn_blocking(move || resample_to_16k(speech, sr))
+        let result = tokio::task::spawn_blocking(move || resample_to_16k(speech, sr))
             .await
             .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default();
-        Recording {
-            samples,
-            committed,
-            had_speech,
+            .and_then(|r| r.ok());
+        let Some(samples) = result else {
+            return preview();
+        };
+
+        // Bound the final pass more tightly than per-utterance requests: the UI
+        // is pinned in `Transcribing` until this returns, so a slow endpoint
+        // shouldn't hold it for the full client timeout.
+        match transcribe(samples, &config, Some(Duration::from_secs(15))).await {
+            Ok(text) if !text.trim().is_empty() => FinalTranscript::Text(text.trim().to_string()),
+            Ok(_) => preview(),
+            // Surface the error only if we have nothing better to show.
+            Err(e) if committed.is_empty() => FinalTranscript::Error(e.to_string()),
+            Err(_) => FinalTranscript::Text(committed),
         }
     }
 }
@@ -743,27 +723,6 @@ mod tests {
             panic!("no text");
         };
         assert_eq!(text, "two three");
-    }
-
-    #[tokio::test]
-    async fn a_recording_can_be_transcribed_again() {
-        let down = answering_each([
-            (200, r#"{"text":"two"}"#),
-            (503, "{}"), // the final pass
-        ]);
-        let config = Session::fake_config(down);
-        let session = Session::fake(config.clone(), Arc::new(Ignore));
-        hear(&session, 0.3, 600);
-        hear(&session, 0.001, 800);
-        let recording = session.end().await;
-        // Some text from the preview doesn't hide that the final pass failed.
-        assert!(recording.transcribe(&config).await.is_err());
-        assert_eq!(recording.committed, "two");
-        let up = Session::fake_config(answering(r#"{"text":"one two"}"#));
-        let Ok(FinalTranscript::Text(text)) = recording.transcribe(&up).await else {
-            panic!("no text");
-        };
-        assert_eq!(text, "one two");
     }
 
     /// The seconds of audio kept for the final pass.

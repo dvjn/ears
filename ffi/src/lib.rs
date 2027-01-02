@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use ears_core::{ApiConfig, Device, Event, EventSink, FinalTranscript, Recording, Session};
+use ears_core::{ApiConfig, Device, Event, EventSink, FinalTranscript, Session};
 
 uniffi::setup_scaffolding!();
 
@@ -104,61 +104,7 @@ impl EventSink for Events {
 /// One dictation: push microphone audio in, get text out.
 #[derive(uniffi::Object)]
 pub struct Dictation {
-    config: ApiConfig,
     session: Mutex<Option<Session>>,
-    /// Kept in memory while transcribing it has failed, for [`Dictation::retry`].
-    recording: Mutex<Option<Recording>>,
-}
-
-impl Dictation {
-    fn transcribe(&self, recording: Recording, config: Result<ApiConfig, EarsError>) -> Transcript {
-        let result = config
-            .map_err(|e| e.to_string())
-            .and_then(|config| runtime().block_on(recording.transcribe(&config)));
-        match result {
-            Ok(FinalTranscript::Text(text)) => Transcript::Text { text },
-            Ok(FinalTranscript::NoSpeech) => Transcript::NoSpeech,
-            Ok(FinalTranscript::NoText) => Transcript::NoText,
-            Ok(FinalTranscript::Error(message)) | Err(message) => {
-                *self.recording.lock().unwrap() = Some(recording);
-                Transcript::Failed { message }
-            }
-        }
-    }
-}
-
-/// The core's settings for `source`. Loads the speech model when it is used.
-fn config(source: Source) -> Result<ApiConfig, EarsError> {
-    Ok(match source {
-        Source::Server {
-            base_url,
-            api_key,
-            model,
-            language,
-            streaming,
-        } => ApiConfig {
-            api_key,
-            base_url: base_url.trim().trim_end_matches('/').to_string(),
-            model,
-            language,
-            stream: streaming,
-            input_device: None,
-            device: None,
-        },
-        Source::Device { data_dir } => ApiConfig {
-            api_key: String::new(),
-            base_url: String::new(),
-            model: String::new(),
-            language: None,
-            stream: false,
-            input_device: None,
-            device: Some(
-                runtime()
-                    .block_on(device().load(Some(Path::new(&data_dir))))
-                    .map_err(EarsError::Failed)?,
-            ),
-        },
-    })
 }
 
 #[uniffi::export]
@@ -171,13 +117,40 @@ impl Dictation {
         sample_rate: u32,
         events: Arc<dyn DictationEvents>,
     ) -> Result<Arc<Dictation>, EarsError> {
-        let config = config(source)?;
+        let config = match source {
+            Source::Server {
+                base_url,
+                api_key,
+                model,
+                language,
+                streaming,
+            } => ApiConfig {
+                api_key,
+                base_url: base_url.trim().trim_end_matches('/').to_string(),
+                model,
+                language,
+                stream: streaming,
+                input_device: None,
+                device: None,
+            },
+            Source::Device { data_dir } => ApiConfig {
+                api_key: String::new(),
+                base_url: String::new(),
+                model: String::new(),
+                language: None,
+                stream: false,
+                input_device: None,
+                device: Some(
+                    runtime()
+                        .block_on(device().load(Some(Path::new(&data_dir))))
+                        .map_err(EarsError::Failed)?,
+                ),
+            },
+        };
         let _guard = runtime().enter();
-        let session = Session::start(config.clone(), sample_rate, Arc::new(Events(events)));
+        let session = Session::start(config, sample_rate, Arc::new(Events(events)));
         Ok(Arc::new(Dictation {
-            config,
             session: Mutex::new(Some(session)),
-            recording: Mutex::new(None),
         }))
     }
 
@@ -205,18 +178,12 @@ impl Dictation {
                 message: "already finished".into(),
             };
         };
-        let recording = runtime().block_on(session.end());
-        self.transcribe(recording, Ok(self.config.clone()))
-    }
-
-    /// Transcribe the recording again after it failed, with `source`.
-    pub fn retry(&self, source: Source) -> Transcript {
-        let Some(recording) = self.recording.lock().unwrap().take() else {
-            return Transcript::Failed {
-                message: "nothing to try again".into(),
-            };
-        };
-        self.transcribe(recording, config(source))
+        match runtime().block_on(session.shutdown()) {
+            FinalTranscript::Text(text) => Transcript::Text { text },
+            FinalTranscript::NoSpeech => Transcript::NoSpeech,
+            FinalTranscript::NoText => Transcript::NoText,
+            FinalTranscript::Error(message) => Transcript::Failed { message },
+        }
     }
 }
 

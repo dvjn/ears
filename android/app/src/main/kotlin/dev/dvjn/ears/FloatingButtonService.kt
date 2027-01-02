@@ -186,7 +186,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
 
         val keyboard = keyboardTop()
         val offered = keyboard != null && type != null && takesWords(type) && !earsKeyboard()
-        if (!hidden && (offered || busy())) {
+        if (!hidden && (offered || dictator.state != Dictator.State.Idle || notice != null)) {
             if (keyboard != null) this.keyboard = keyboard
             if (overlay == null) addOverlay()
             shown.targetState = true
@@ -200,9 +200,6 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
             shown.targetState = false
         }
     }
-
-    /** There is more to show than the button. */
-    private fun busy() = dictator.state != Dictator.State.Idle || notice != null || dictator.failure != null
 
     /** The top edge of the keyboard on the screen, or null while it is closed. */
     private fun keyboardTop(): Int? {
@@ -331,7 +328,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
                 exit = fadeOut(),
             ) {
                 AnimatedContent(
-                    targetState = busy(),
+                    targetState = dictator.state != Dictator.State.Idle || notice != null,
                     transitionSpec = { fadeIn() togetherWith fadeOut() using SizeTransform(clip = false) },
                     contentAlignment = Alignment.BottomEnd,
                 ) { busy ->
@@ -362,7 +359,7 @@ class FloatingButtonService : AccessibilityService(), Dictator.Listener {
             color = colors.surfaceContainerHigh,
             shadowElevation = 6.dp,
         ) {
-            if (dictator.failure != null) Failed(dictator, Modifier.padding(16.dp, 8.dp)) else Row(Modifier.padding(16.dp, 8.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(16.dp, 8.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     TailText(
                         when (state) {
