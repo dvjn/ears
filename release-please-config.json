@@ -8,7 +8,6 @@
       "package-name": "ears",
       "include-component-in-tag": false,
       "skip-changelog": true,
-      "exclude-paths": ["android", "ffi"],
       "extra-files": [
         { "type": "toml", "path": "app/Cargo.toml", "jsonpath": "$.package.version" },
         { "type": "toml", "path": "core/Cargo.toml", "jsonpath": "$.package.version" },

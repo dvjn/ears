@@ -17,6 +17,21 @@ there are three ways to use it. each is set up on its own:
 
 work in progress: sideloaded, arm64 phones, no clean-up or history yet.
 
+## install
+
+download `ears_<version>_arm64.apk` from the
+[releases](https://github.com/dvjn/ears/releases) page and open it on the phone.
+the first release with one is the one after v0.7.1.
+
+android updates an app only with one signed by the same key, so a build of your
+own, signed with another, has to be uninstalled first, which deletes its
+settings. to check a download, `apksigner verify --print-certs` must show this
+sha-256 digest:
+
+```
+42b1cd99733765c83a4796630d3d8dd19a2756cdaf9bcba9b0f4938fff37f2d1
+```
+
 ## build
 
 needs the android sdk with an ndk (`ANDROID_HOME`):
@@ -30,7 +45,9 @@ adb logcat -s ears                # the core's logs
 ```
 
 debug builds are larger and less smooth. `./gradlew assembleRelease` makes a
-minified one, signed with the debug key for now.
+minified one. it is signed with the debug key, unless `ANDROID_KEYSTORE_FILE`
+(a pkcs12 keystore with the alias `ears`) and `ANDROID_KEYSTORE_PASSWORD` say
+otherwise.
 
 for the emulator, also add the target `x86_64-linux-android` and build with
 `-Pears.abis=x86_64`.

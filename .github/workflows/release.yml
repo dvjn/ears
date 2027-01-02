@@ -40,6 +40,7 @@ jobs:
       contents: write
     outputs:
       id: ${{ steps.find.outputs.id }}
+      android: ${{ steps.find.outputs.android }}
     steps:
       - id: find
         env:
@@ -50,6 +51,9 @@ jobs:
             --jq ".[] | select(.tag_name == \"$TAG\") | .id")
           if [ -z "$id" ]; then echo "no release for $TAG" >&2; exit 1; fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
+          # Releases up to v0.7.1 have no Android app.
+          android=$(gh api "repos/$GITHUB_REPOSITORY/contents?ref=$TAG" --jq 'any(.[]; .name == "android")')
+          echo "android=$android" >> "$GITHUB_OUTPUT"
 
   release:
     # The app's installers: cargo-packager makes the deb, AppImage, dmg, msi
@@ -227,6 +231,77 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: gh release upload "$TAG" ears-*-x86_64.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
 
+  android:
+    # The Android app for arm64 phones. Android only updates an app with one
+    # signed by the same key, so a wrong or missing key must stop the release.
+    needs: draft
+    if: needs.draft.outputs.android == 'true'
+    permissions:
+      contents: write
+    # The runner image has the Android SDK and an NDK.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: android
+    env:
+      APK: app/build/outputs/apk/release/app-release.apk
+      # Of the release key's certificate; android/README.md has it too.
+      CERT_SHA256: 42b1cd99733765c83a4796630d3d8dd19a2756cdaf9bcba9b0f4938fff37f2d1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Check that there is a signing key
+        env:
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD is not set" >&2; exit 1
+          fi
+
+      - name: Install toolchain
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5
+        with:
+          version: ${{ env.MISE_VERSION }}
+          working_directory: android
+          cache: true
+
+      - name: Add the phone's target
+        run: rustup target add aarch64-linux-android
+
+      - name: Build
+        run: ./gradlew assembleRelease
+
+      - name: Sign
+        # Everything is built, so this only packages it again, with the key.
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/ears.p12
+        run: |
+          trap 'rm -f "$ANDROID_KEYSTORE_FILE"' EXIT
+          base64 -d <<< "$ANDROID_KEYSTORE_BASE64" > "$ANDROID_KEYSTORE_FILE"
+          ./gradlew assembleRelease
+
+      - name: Check the signature
+        run: |
+          apksigner=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          certs=$("$apksigner" verify --print-certs "$APK")
+          echo "$certs"
+          found=$(sed -n 's/.*certificate SHA-256 digest: //p' <<< "$certs" | sort -u)
+          if [ "$found" != "$CERT_SHA256" ]; then echo "not signed with the release key" >&2; exit 1; fi
+
+      - name: Upload to the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          apk="$RUNNER_TEMP/ears_${TAG#v}_arm64.apk"
+          cp "$APK" "$apk"
+          gh release upload "$TAG" "$apk" --repo "$GITHUB_REPOSITORY" --clobber
+
   pacman-repo:
     # Arch packages built from packaging/*/PKGBUILD, plus a signed repository
     # database. pacman reads the latest release as the [ears] repository:
@@ -303,7 +378,10 @@ jobs:
 
   publish:
     # Everything is uploaded: publish, which also makes this the latest release.
-    needs: [release, servers, pacman-repo]
+    # The Android job is skipped for a tag without the app, which would skip
+    # this and the next job too if they didn't say when to run.
+    needs: [release, servers, android, pacman-repo]
+    if: ${{ !failure() && !cancelled() }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -318,6 +396,7 @@ jobs:
     # for those who use an AUR helper instead of adding the [ears] repository.
     # After publish: the AUR PKGBUILDs download the public release assets.
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
