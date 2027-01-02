@@ -104,3 +104,39 @@ jobs:
 
       - name: test
         run: cargo test -p ears-stt -p ears-llm
+
+  android:
+    # The runner image has the Android SDK and an NDK.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install toolchain
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5
+        with:
+          version: ${{ env.MISE_VERSION }}
+          working_directory: android
+          cache: true
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Add the phone's target
+        run: rustup target add aarch64-linux-android
+
+      - name: Add clippy
+        run: rustup component add clippy
+
+      # On its own, so the core is built the way the app uses it.
+      - name: clippy
+        run: cargo clippy -p ears-ffi --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test -p ears-ffi
+
+      - name: build and test
+        working-directory: android
+        run: ./gradlew assembleDebug testDebugUnitTest

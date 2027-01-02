@@ -298,6 +298,8 @@ EARS_SHOW=1 cargo run -p ears      # opens the main window at start
 cargo test -p ears -p ears-core    # the app and its backend
 ```
 
+the android app, a work in progress, is in [android/](android).
+
 installers come from [cargo-packager](https://github.com/crabnebula-dev/cargo-packager)
 (`cargo packager -p ears --release` after `cargo build --release -p ears`)
 and, for the rpm, `cargo generate-rpm -p app`.

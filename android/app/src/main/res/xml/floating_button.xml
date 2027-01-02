@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- canRetrieveWindowContent is what Android asks for to learn where the
+     keyboard is; the service never looks inside a window. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagInputMethodEditor|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/floating_button_description"
+    android:settingsActivity="dev.dvjn.ears.SettingsActivity"
+    android:summary="@string/floating_button_summary" />

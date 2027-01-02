@@ -14,31 +14,47 @@
 //! Typing at the cursor (enigo), the microphone (cpal), screen OCR and the
 //! history file need no UI and live here.
 //!
+//! Without the default `desktop` feature only the dictation itself is here: a
+//! [`Session`] takes the audio its caller pushes and reports to an
+//! [`EventSink`]. The Android app is built on that (see `ffi/`).
+//!
 //! The core's async work runs on tokio. Call [`Engine`]'s async methods from
 //! within a tokio runtime: they spawn tasks with `tokio::spawn`.
 
+#[cfg(feature = "desktop")]
 mod cleanup;
+#[cfg(feature = "desktop")]
 mod engine;
+#[cfg(feature = "desktop")]
 mod file_store;
+#[cfg(feature = "desktop")]
 mod history;
 mod http;
 mod local;
+#[cfg(feature = "desktop")]
 pub mod mics;
+#[cfg(feature = "desktop")]
 mod ocr;
 pub mod providers;
 mod session;
 pub mod settings;
 mod stream;
 mod transcribe;
+#[cfg(feature = "desktop")]
 mod typing;
 
 use std::path::PathBuf;
 
+#[cfg(feature = "desktop")]
 pub use engine::{Engine, Status};
+#[cfg(feature = "desktop")]
 pub use file_store::{default_data_dir, FileStore, APP_ID};
 pub use http::validate_base_url;
+pub use local::Device;
 pub use providers::{ProviderStatus, Role};
+pub use session::{ApiConfig, FinalTranscript, Session};
 pub use settings::{CaptureMethod, ProviderKind, Server, Settings, DEVICE_ID};
+pub use transcribe::reason;
 
 /// What the recording is doing, as the UI shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

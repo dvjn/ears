@@ -15,8 +15,11 @@
 // silence also avoids Whisper's "thank you" hallucinations on quiet audio, so
 // this works even against vanilla OpenAI with no server-side VAD.
 
+#[cfg(feature = "desktop")]
 use anyhow::{anyhow, Result};
+#[cfg(feature = "desktop")]
 use cpal::traits::{DeviceTrait, StreamTrait};
+#[cfg(feature = "desktop")]
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -41,8 +44,11 @@ const MAX_SEGMENT_MS: f32 = 6000.0;
 
 // A microphone that sends no audio (no callbacks, or only zeros) for MIC_WAIT
 // after opening is reopened, up to MIC_RETRIES times, before giving up.
+#[cfg(feature = "desktop")]
 const MIC_WAIT: Duration = Duration::from_secs(2);
+#[cfg(feature = "desktop")]
 const MIC_RETRIES: u32 = 3;
+#[cfg(feature = "desktop")]
 const BUFFER_MS: u32 = 20;
 
 #[derive(Clone)]
@@ -70,8 +76,8 @@ pub enum FinalTranscript {
     NoSpeech,
     /// Speech was detected but transcription returned no text.
     NoText,
-    /// Transcription failed and no preview text was available.
-    Error(String),
+    /// The final pass failed. The preview text may have gaps, or be empty.
+    Error(anyhow::Error, String),
 }
 
 pub struct Session {
@@ -91,6 +97,79 @@ pub struct Session {
 }
 
 impl Session {
+    /// Start a session on audio the caller pushes: mono f32 at `sample_rate`.
+    /// Must be called from within a tokio runtime, like [`start`].
+    pub fn start(config: ApiConfig, sample_rate: u32, events: Arc<dyn EventSink>) -> Session {
+        let (tx, rx) = unbounded_channel::<Vec<f32>>();
+        let committed = Arc::new(Mutex::new(String::new()));
+        let speech_audio = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let last_activity = Arc::new(Mutex::new(Instant::now()));
+        let had_speech = Arc::new(AtomicBool::new(false));
+
+        // Streaming live preview: a second copy of the audio goes to the model on
+        // this device or to ears-stt's websocket.
+        let streaming = Arc::new(AtomicBool::new(config.device.is_some()));
+        let (stream_tx, stream_task) = if let Some(models) = config.device.clone() {
+            let (stx, srx) = unbounded_channel::<Vec<f32>>();
+            let (events, committed) = (events.clone(), committed.clone());
+            let task = tokio::task::spawn_blocking(move || {
+                crate::local::live(&models, &*events, srx, &committed)
+            });
+            (Some(stx), Some(task))
+        } else if config.stream {
+            let (stx, srx) = unbounded_channel::<Vec<f32>>();
+            let task = tokio::spawn(crate::stream::run(
+                events.clone(),
+                config.clone(),
+                srx,
+                streaming.clone(),
+                committed.clone(),
+            ));
+            (Some(stx), Some(task))
+        } else {
+            (None, None)
+        };
+
+        let proc_task = tokio::spawn(run_vad_loop(
+            events,
+            config.clone(),
+            rx,
+            sample_rate,
+            Preview {
+                committed: committed.clone(),
+                stream_tx,
+                streaming,
+            },
+            speech_audio.clone(),
+            last_activity.clone(),
+            had_speech.clone(),
+        ));
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        Session {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            stop: Arc::new(AtomicBool::new(false)),
+            committed,
+            speech_audio,
+            sample_rate,
+            config,
+            last_activity,
+            had_speech,
+            mic_failed: Arc::new(AtomicBool::new(false)),
+            sink: Arc::new(Mutex::new(Some(tx))),
+            capture_thread: None,
+            proc_task: Some(proc_task),
+            stream_task,
+        }
+    }
+
+    /// Hand the session more audio; ignored once it is shutting down.
+    pub fn push(&self, mono: Vec<f32>) {
+        if let Some(tx) = &*self.sink.lock().unwrap() {
+            let _ = tx.send(mono);
+        }
+    }
+
     /// True once speech has been detected and no voiced audio has arrived for
     /// `timeout`. Drives silence-based auto-stop.
     pub fn silent_for(&self, timeout: Duration) -> bool {
@@ -174,9 +253,7 @@ impl Session {
         match transcribe(samples, &config, Some(Duration::from_secs(15))).await {
             Ok(text) if !text.trim().is_empty() => FinalTranscript::Text(text.trim().to_string()),
             Ok(_) => preview(),
-            // Surface the error only if we have nothing better to show.
-            Err(e) if committed.is_empty() => FinalTranscript::Error(e.to_string()),
-            Err(_) => FinalTranscript::Text(committed),
+            Err(e) => FinalTranscript::Error(e, committed),
         }
     }
 }
@@ -202,6 +279,7 @@ impl Drop for Session {
 
 /// Open the microphone and start a session on it. Must be called from within
 /// a tokio runtime: the VAD and the live preview run as tasks on it.
+#[cfg(feature = "desktop")]
 pub fn start(config: ApiConfig, events: Arc<dyn EventSink>) -> Result<Session> {
     let device = crate::mics::open(config.input_device.as_deref())?;
     let dev_config = device.default_input_config()?;
@@ -229,19 +307,16 @@ pub fn start(config: ApiConfig, events: Arc<dyn EventSink>) -> Result<Session> {
         dev_config.sample_format()
     };
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let mic_failed = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = unbounded_channel::<Vec<f32>>();
+    let mut session = Session::start(config, sample_rate, events);
 
     // Audio capture thread: pushes mono f32 chunks (at device rate) to the
     // channel, reopening a microphone that sends no audio.
-    let stop_capture = stop.clone();
-    let mic_failed_capture = mic_failed.clone();
+    let stop_capture = session.stop.clone();
+    let mic_failed_capture = session.mic_failed.clone();
     // Callbacks reach the VAD loop through this slot. Stopping empties it,
     // which ends the loop even if a stream is stuck inside the audio backend
     // and never gets dropped.
-    let sink = Arc::new(Mutex::new(Some(tx)));
-    let capture_sink = sink.clone();
+    let capture_sink = session.sink.clone();
     let capture_thread = std::thread::spawn(move || {
         let heard = Arc::new(AtomicBool::new(false));
         let send = {
@@ -307,70 +382,13 @@ pub fn start(config: ApiConfig, events: Arc<dyn EventSink>) -> Result<Session> {
         stream_config.buffer_size
     );
 
-    let committed = Arc::new(Mutex::new(String::new()));
-    let speech_audio = Arc::new(Mutex::new(Vec::<f32>::new()));
-    let last_activity = Arc::new(Mutex::new(Instant::now()));
-    let had_speech = Arc::new(AtomicBool::new(false));
-
-    // Streaming live preview: a second copy of the audio goes to the model on
-    // this device or to ears-stt's websocket.
-    let streaming = Arc::new(AtomicBool::new(config.device.is_some()));
-    let (stream_tx, stream_task) = if let Some(models) = config.device.clone() {
-        let (stx, srx) = unbounded_channel::<Vec<f32>>();
-        let (events, committed) = (events.clone(), committed.clone());
-        let task = tokio::task::spawn_blocking(move || {
-            crate::local::live(&models, &*events, srx, &committed)
-        });
-        (Some(stx), Some(task))
-    } else if config.stream {
-        let (stx, srx) = unbounded_channel::<Vec<f32>>();
-        let task = tokio::spawn(crate::stream::run(
-            events.clone(),
-            config.clone(),
-            srx,
-            streaming.clone(),
-            committed.clone(),
-        ));
-        (Some(stx), Some(task))
-    } else {
-        (None, None)
-    };
-
-    let proc_task = tokio::spawn(run_vad_loop(
-        events,
-        config.clone(),
-        rx,
-        sample_rate,
-        Preview {
-            committed: committed.clone(),
-            stream_tx,
-            streaming,
-        },
-        speech_audio.clone(),
-        last_activity.clone(),
-        had_speech.clone(),
-    ));
-
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-    Ok(Session {
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        stop,
-        committed,
-        speech_audio,
-        sample_rate,
-        config,
-        last_activity,
-        had_speech,
-        mic_failed,
-        sink,
-        capture_thread: Some(capture_thread),
-        proc_task: Some(proc_task),
-        stream_task,
-    })
+    session.capture_thread = Some(capture_thread);
+    Ok(session)
 }
 
 /// An input stream that hands `send` mono f32 chunks, whatever the device's
 /// sample type and channel count.
+#[cfg(feature = "desktop")]
 fn build<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -679,7 +697,7 @@ mod tests {
         }
         let stopped = tokio::time::Instant::now();
         let result = session.shutdown().await;
-        assert!(matches!(result, FinalTranscript::Error(_)));
+        assert!(matches!(result, FinalTranscript::Error(_, _)));
         // One request may have to time out (30 s), then the final pass (15 s).
         let took = stopped.elapsed();
         assert!(took < Duration::from_secs(50), "took {took:?}");
@@ -699,8 +717,8 @@ mod tests {
             hear(&session, 0.001, 800);
         }
         // Stopped before any of them is answered.
-        let FinalTranscript::Text(text) = session.shutdown().await else {
-            panic!("no text");
+        let FinalTranscript::Error(_, text) = session.shutdown().await else {
+            panic!("no error");
         };
         assert_eq!(text, "two three");
     }

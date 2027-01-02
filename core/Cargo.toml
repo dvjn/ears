@@ -5,17 +5,23 @@ edition = "2021"
 description = "dictation core of the ears app: microphone, voice activity, live preview, transcription and clean-up against ears-stt, ears-llm or OpenAI-compatible servers, with no UI toolkit"
 license = "MIT"
 
+[features]
+default = ["desktop"]
+# The desktop app's side: the engine, the microphone, typing at the cursor and
+# reading the screen. Without it, the caller pushes audio into a session.
+desktop = ["dep:ashpd", "dep:cpal", "dep:dirs", "dep:enigo", "dep:image", "dep:ocrs", "dep:rten", "dep:xcap"]
+
 [dependencies]
 anyhow = "1"
-dirs = "7"
-cpal = { version = "0.18.2", features = ["pulseaudio"] }
-enigo = "0.6"
+dirs = { version = "7", optional = true }
+cpal = { version = "0.18.2", features = ["pulseaudio"], optional = true }
+enigo = { version = "0.6", optional = true }
 flate2 = "1"
 futures-util = "0.3"
-image = "0.25.10"
-ocrs = "0.14.0"
+image = { version = "0.25.10", optional = true }
+ocrs = { version = "0.14.0", optional = true }
 reqwest = { version = "0.13", features = ["multipart", "json"] }
-rten = "0.28.0"
+rten = { version = "0.28.0", optional = true }
 rubato = { version = "5.0", features = ["fft_resampler"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,14 +34,20 @@ tokio-tungstenite = "0.30"
 tinyasr = { path = "../vendor/tinyasr" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-enigo = { version = "0.6", features = ["wayland", "x11rb"] }
+enigo = { version = "0.6", features = ["wayland", "x11rb"], optional = true }
 # Screen capture through the desktop's screenshot portal (works on Wayland).
 # async-io, not the default tokio: tokio mode would leak into the zbus that
 # the notification plugin uses blocking, and panic inside the runtime.
-ashpd = { version = "0.14", default-features = false, features = ["async-io", "screenshot"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screenshot"], optional = true }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-xcap = "0.11.0"
+xcap = { version = "0.11.0", optional = true }
+
+# Android's certificate store is only reachable through JNI, so connections
+# there use bundled roots: these for reqwest, the websocket's come with it.
+[target.'cfg(target_os = "android")'.dependencies]
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+webpki-root-certs = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "net", "rt", "test-util"] }
