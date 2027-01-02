@@ -73,6 +73,9 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
     /** When listening last began by itself, as the keyboard opened. */
     private var openedAt = -SETTLE_MS
 
+    /** What [onStartInput] last got. */
+    private var editor: EditorInfo? = null
+
     /** What to tell the user about the last dictation. */
     private var status by mutableStateOf("")
     private var copiedAt = 0L
@@ -195,6 +198,10 @@ class KeyboardService : InputMethodService(), Dictator.Listener {
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        // Android passes the same object again when only the screen turned or
+        // changed its colors. What an app restarts comes as a new one.
+        if (restarting && attribute === editor) return
+        editor = attribute
         field++
         if (!restarting) return
         // Nothing tells a restart of the same field from a move to another one in
