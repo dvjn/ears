@@ -379,9 +379,18 @@ jobs:
   publish:
     # Everything is uploaded: publish, which also makes this the latest release.
     # The Android job is skipped for a tag without the app, which would skip
-    # this and the next job too if they didn't say when to run.
-    needs: [release, servers, android, pacman-repo]
-    if: ${{ !failure() && !cancelled() }}
+    # this and the next job too if they didn't say when to run. failure() and
+    # cancelled() say nothing of a single job that was cancelled or skipped, so
+    # ask for each result.
+    needs: [draft, release, servers, android, pacman-repo]
+    if: >-
+      ${{ !cancelled()
+      && needs.draft.result == 'success'
+      && needs.release.result == 'success'
+      && needs.servers.result == 'success'
+      && needs.pacman-repo.result == 'success'
+      && (needs.android.result == 'success'
+      || (needs.android.result == 'skipped' && needs.draft.outputs.android == 'false')) }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
