@@ -86,7 +86,10 @@ pub async fn run(
         }
     }
 
-    let connect = tokio::time::timeout(Duration::from_secs(3), connect_ws(request));
+    let connect = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio_tungstenite::connect_async(request),
+    );
     let ws = match connect.await {
         Ok(Ok((ws, _))) => ws,
         Ok(Err(e)) => {
@@ -162,28 +165,6 @@ pub async fn run(
     if taken {
         let _ = tokio::time::timeout(Duration::from_secs(2), tx.close()).await;
     }
-}
-
-type Connected = (
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    tokio_tungstenite::tungstenite::handshake::client::Response,
-);
-
-async fn connect_ws(
-    request: tokio_tungstenite::tungstenite::handshake::client::Request,
-) -> tokio_tungstenite::tungstenite::Result<Connected> {
-    #[cfg(target_os = "android")]
-    return tokio_tungstenite::connect_async_tls_with_config(
-        request,
-        None,
-        false,
-        Some(tokio_tungstenite::Connector::Rustls(
-            crate::tls::websocket_config(),
-        )),
-    )
-    .await;
-    #[cfg(not(target_os = "android"))]
-    tokio_tungstenite::connect_async(request).await
 }
 
 #[cfg(test)]

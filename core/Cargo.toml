@@ -44,9 +44,8 @@ ashpd = { version = "0.14", default-features = false, features = ["async-io", "s
 xcap = { version = "0.11.0", optional = true }
 
 # Android's certificate store is only reachable through JNI, so connections
-# there use bundled roots (see tls.rs).
+# there use bundled roots: these for reqwest, the websocket's come with it.
 [target.'cfg(target_os = "android")'.dependencies]
-rustls = "0.23"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 webpki-root-certs = "1"
 

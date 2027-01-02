@@ -39,8 +39,6 @@ pub mod providers;
 mod session;
 pub mod settings;
 mod stream;
-#[cfg(target_os = "android")]
-mod tls;
 mod transcribe;
 #[cfg(feature = "desktop")]
 mod typing;
