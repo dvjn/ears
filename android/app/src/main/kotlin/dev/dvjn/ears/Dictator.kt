@@ -12,8 +12,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.util.concurrent.Executors
 import kotlin.math.log10
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import uniffi.ears_ffi.Dictation
 import uniffi.ears_ffi.DictationEvents
 import uniffi.ears_ffi.Transcript
@@ -55,9 +56,6 @@ class Dictator(private val context: Context, private val listener: Listener) {
     private val main = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
     private val prefs = Prefs(context)
-    // Starting loads the speech model and finishing waits for the text, so both
-    // run here, in the order they were asked for.
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "ears-dictator") }
 
     private var run: Run? = null
     private var committed by mutableStateOf("")
@@ -87,7 +85,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
         level = 0f
         hint = "Starting the microphone…"
         state = State.Listening
-        worker.execute {
+        run.worker.execute {
             try {
                 run.open(Dictation.start(source, SAMPLE_RATE.toUInt(), run))
             } catch (e: Exception) {
@@ -110,7 +108,7 @@ class Dictator(private val context: Context, private val listener: Listener) {
         hint = "Transcribing…"
         state = State.Working
         listener.onChanged()
-        worker.execute {
+        run.worker.execute {
             val result = run.finish() ?: return@execute
             main.post { if (this.run === run) end(result) }
         }
@@ -120,17 +118,14 @@ class Dictator(private val context: Context, private val listener: Listener) {
     fun cancel() {
         val run = run ?: return
         run.recorder?.stop()
-        worker.execute(run::close)
+        run.worker.execute(run::close)
         this.run = null
         state = State.Idle
         listener.onChanged()
     }
 
     /** For good: a running dictation still finishes, and its text is handed over. */
-    fun close() {
-        stop()
-        worker.shutdown()
-    }
+    fun close() = stop()
 
     private fun fail(message: String) {
         run?.recorder?.stop()
@@ -146,6 +141,10 @@ class Dictator(private val context: Context, private val listener: Listener) {
     }
 
     private inner class Run : DictationEvents {
+        // Starting loads the speech model and finishing waits for the text, so both
+        // run here, in the order they were asked for. Each run has its own, as a
+        // server that hangs would hold up the next one.
+        val worker = Dispatchers.IO.limitedParallelism(1).asExecutor()
         var recorder: Recorder? = null
         private val startedAt = SystemClock.elapsedRealtime()
         private var dictation: Dictation? = null
